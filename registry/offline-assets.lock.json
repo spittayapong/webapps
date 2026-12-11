@@ -8029,6 +8029,70 @@
       "contentType": "application/octet-stream",
       "kind": "model",
       "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/derivatives/brainmask/sub-NBEX919/anat/sub-NBEX919_desc-brain_mask.nii.gz": {
+      "sha256": "4fc940743e687f3f0fbb54347c7abf2ab3a989c5f7ffe63e6f13dde27064f00f",
+      "bytes": 456473,
+      "contentType": "application/gzip",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.json": {
+      "sha256": "23891165fb6a792339847ad4705d11816fffba6829a5f3280dbc31bdccd709f8",
+      "bytes": 262,
+      "contentType": "text/plain; charset=utf-8",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/derivatives/brainmask/sub-NBP5716/anat/sub-NBP5716_desc-brain_mask.nii.gz": {
+      "sha256": "05253e1e56228210279a3a1e7b293796e4d0695fd1f5e248fc1d72bbbba72a32",
+      "bytes": 471358,
+      "contentType": "application/gzip",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/anat/sub-NBP5716_T1w.nii.gz": {
+      "sha256": "f118b62166dda50adb094b7c37808116c54f4d535348318d76ff014052c706a6",
+      "bytes": 29180867,
+      "contentType": "application/gzip",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.json": {
+      "sha256": "3cb6c2df5d8aa9c0251f02204c00d3713e943a9d0d17d804f08824f7b04f46ba",
+      "bytes": 263,
+      "contentType": "text/plain; charset=utf-8",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/anat/sub-NBEX919_T1w.nii.gz": {
+      "sha256": "0c817f0d6341f7941799757b08789964ae626fcd898aedfdd500244571207393",
+      "bytes": 33328766,
+      "contentType": "application/gzip",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.tif": {
+      "sha256": "c1b9731bbd49d12ee151bb07256abc6d7d1b5594718a68de097a2dc3fc84b242",
+      "bytes": 165496476,
+      "contentType": "image/tiff",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
+    },
+    "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.tif": {
+      "sha256": "c17f44cb9969f81ce32c091fec86537a8c2189c6e4e3b82277e89a2ec751c002",
+      "bytes": 241584360,
+      "contentType": "image/tiff",
+      "kind": "example",
+      "license": "CC0-1.0",
+      "dependencies": []
     }
   },
   "apps": {
@@ -9828,6 +9892,16 @@
       "https://huggingface.co/datasets/neurodeskorg/webapps/resolve/d11659e962e0cd2fb7bdcf40d7eee030e7354b78/limbstack/models/musclemap-wholebody-v1.4-fp32.onnx",
       "https://huggingface.co/datasets/sbollmann/neurodesk-webapps-assets/resolve/09599eb2e065662debc491435eadc56b3bb6da11/musclemap/musclemap-leg-v0.0-fp32.onnx",
       "https://huggingface.co/datasets/sbollmann/neurodesk-webapps-assets/resolve/09599eb2e065662debc491435eadc56b3bb6da11/musclemap/musclemap-forearm-v0.0-fp32.onnx"
+    ],
+    "histo-mri-mapper": [
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/anat/sub-NBEX919_T1w.nii.gz",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/derivatives/brainmask/sub-NBEX919/anat/sub-NBEX919_desc-brain_mask.nii.gz",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.tif",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.json",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/anat/sub-NBP5716_T1w.nii.gz",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/derivatives/brainmask/sub-NBP5716/anat/sub-NBP5716_desc-brain_mask.nii.gz",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.tif",
+      "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.json"
     ]
   }
 }

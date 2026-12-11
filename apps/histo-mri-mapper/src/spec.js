@@ -1,0 +1,248 @@
+// The job specification for one histo2mri section: validation, the `histo2mri register` argv and
+// the BIDS sidecar. DOM-free (test/spec.test.js). The rules mirror histo2mri's command line
+// (histo2mri/cli.py): --histo-pixel-size takes one value or X Y in micrometres, --cleanslide
+// makes the tissue mask and RGB image itself and needs square pixels, --flip takes letters from
+// x/y applied after --rotation (degrees, counter-clockwise), and --ransac-sample-size (default 5)
+// is the number of matches per RANSAC TPS hypothesis; small or sparse sections need 3.
+//
+// Pixel size and mounting are never defaulted: a wrong pixel size silently rescales every
+// cleanslide filter and a wrong flip registers plausibly onto the wrong side.
+import { ORIENTATIONS, isMirrored, normalizeDegrees } from "./section-geometry.js";
+
+export const PROFILES = Object.freeze(["default", "he-cblock"]);
+export const FLIPS = Object.freeze(["", "x", "y", "xy"]);
+export const DEFAULT_BACKGROUND_THRESHOLD = "240";
+export const DEFAULT_RANSAC_SAMPLE_SIZE = 5;
+export const MIN_RANSAC_SAMPLE_SIZE = 3;
+
+const NIFTI = /\.nii(\.gz)?$/i;
+const TIFF = /\.tiff?$/i;
+const SLIDE = /\.(tiff?|png|jpe?g)$/i;
+const CLEANSLIDE_SLIDE = /\.(tiff?|png)$/i;
+const MASK = /\.(tiff?|png)$/i;
+
+// Micrometres per unit, for BIDS PixelSizeUnits and TIFF resolution units.
+const MICROMETRES = {
+  nm: 1e-3,
+  um: 1,
+  "µm": 1,
+  "μm": 1,
+  micron: 1,
+  microns: 1,
+  micrometer: 1,
+  micrometre: 1,
+  mm: 1000,
+  millimeter: 1000,
+  millimetre: 1000,
+  centimeter: 10000,
+  cm: 10000,
+  inch: 25400,
+};
+
+/** A number as text: `digits` significant digits, no trailing zeros. */
+export function formatNumber(value, digits = 6) {
+  return String(Number(value.toPrecision(digits)));
+}
+
+/** "4", "4 5", "4, 5" or "4 × 5" (micrometres) → { values } or { error }. */
+export function parsePixelSize(text) {
+  const parts = String(text ?? "").trim().split(/\s*[,;×]\s*|\s+/).filter(Boolean);
+  if (!parts.length) return { error: "Enter the pixel size in µm." };
+  if (parts.length > 2) return { error: "Give one pixel size, or X and Y." };
+  const values = parts.map(Number);
+  if (values.some((value) => !Number.isFinite(value) || value <= 0)) return { error: "The pixel size must be a positive number of µm." };
+  return { values: values.length === 2 && values[0] === values[1] ? [values[0]] : values };
+}
+
+/** The pixel size a BIDS sidecar records, in µm, or null when it records none. */
+export function pixelSizeFromSidecar(json, name = "the sidecar") {
+  if (!json || json.PixelSize === undefined) return null;
+  const size = json.PixelSize;
+  if (!Array.isArray(size) || size.length < 2 || !size.slice(0, 2).every((value) => Number.isFinite(value) && value > 0)) {
+    throw new Error(`${name}: PixelSize must list at least two positive numbers.`);
+  }
+  const unit = String(json.PixelSizeUnits ?? "").trim().toLowerCase();
+  const factor = MICROMETRES[unit];
+  if (!factor || unit === "inch" || unit === "centimeter" || unit === "cm") {
+    throw new Error(`${name}: PixelSizeUnits ${JSON.stringify(json.PixelSizeUnits ?? null)} is not mm, um or nm.`);
+  }
+  return { x: size[0] * factor, y: size[1] * factor, source: `${name} (PixelSize, ${json.PixelSizeUnits})` };
+}
+
+/**
+ * What a TIFF says about its pixel size (readTiffImage's `pixelSize`, `declaredSpacing` and
+ * metadata kind). OME and ImageJ calibrations are exact; a plain TIFF's resolution tags are
+ * often a nominal dpi, so they are only a hint the person has to apply.
+ */
+export function pixelSizeFromTiff({ pixelSize = null, declaredSpacing = null, kind = "baseline" } = {}) {
+  if (pixelSize?.x > 0 && pixelSize?.y > 0) {
+    return { exact: { x: pixelSize.x, y: pixelSize.y, source: `${kind === "ome" ? "OME-TIFF" : "ImageJ TIFF"} metadata` }, hint: null };
+  }
+  const unit = declaredSpacing?.unit ? String(declaredSpacing.unit).toLowerCase() : null;
+  const factor = unit ? MICROMETRES[unit] : null;
+  if (!factor || !(declaredSpacing.x > 0) || !(declaredSpacing.y > 0)) return { exact: null, hint: null };
+  const x = declaredSpacing.x * factor;
+  const y = declaredSpacing.y * factor;
+  const size = Math.abs(x - y) / x < 1e-6 ? formatNumber(x, 4) : `${formatNumber(x, 4)} × ${formatNumber(y, 4)}`;
+  const dpi = unit === "inch" ? ` (${formatNumber(1 / declaredSpacing.x, 4)} dpi)` : "";
+  return { exact: null, hint: { x, y, text: `File tags suggest ≈ ${size} µm${dpi}` } };
+}
+
+/** One value for square pixels, else X Y, as --histo-pixel-size takes it. */
+export function pixelSizeText(x, y = x) {
+  return Math.abs(x - y) <= 1e-9 * Math.max(x, y) ? formatNumber(x) : `${formatNumber(x)} ${formatNumber(y)}`;
+}
+
+/** The rotation field: empty means not set. */
+export function parseRotation(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return { error: "Set the in-plane rotation (0 if none)." };
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return { error: "The rotation must be a number of degrees." };
+  return { value: normalizeDegrees(value) };
+}
+
+export function parseBackgroundThreshold(text) {
+  const trimmed = String(text ?? "").trim().toLowerCase();
+  if (trimmed === "auto") return { value: "auto" };
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) > 255) return { error: "Use a grey level 0–255, or auto." };
+  return { value: String(Number(trimmed)) };
+}
+
+/** cleanslide's BackgroundThreshold from a sidecar, as the threshold field takes it, or null. */
+export function backgroundThresholdFromSidecar(json) {
+  const value = json?.BackgroundThreshold;
+  if (typeof value === "string" && value.trim().toLowerCase() === "auto") return "auto";
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 255) return null;
+  return String(Math.trunc(value));
+}
+
+/** The RANSAC sample size field: empty means histo2mri's default (5). */
+export function parseRansacSampleSize(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return { value: DEFAULT_RANSAC_SAMPLE_SIZE };
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) < MIN_RANSAC_SAMPLE_SIZE) {
+    return { error: `The RANSAC sample size must be a whole number of at least ${MIN_RANSAC_SAMPLE_SIZE}.` };
+  }
+  return { value: Number(trimmed) };
+}
+
+function stem(name) {
+  return name.replace(/\.ome\.tiff?$/i, "").replace(/\.nii\.gz$/i, "").replace(/\.[^.]+$/, "");
+}
+
+/** The BIDS sidecar name for a histology file: <base>_BF.json (a desc- entity dropped). */
+export function sidecarName(histologyName) {
+  const base = stem(histologyName).replace(/_desc-[A-Za-z0-9]+(?=_[A-Za-z0-9]+$)/, "");
+  return /_BF$/.test(base) ? `${base}.json` : `${base}_BF.json`;
+}
+
+/**
+ * Every problem that keeps the section from being exported, keyed by field.
+ * @param {object} state What the form holds: files ({ name } or null), cleanslide, threshold,
+ *   profile, ransacSampleSize (text; empty = 5), pixelSize ({ text, confirmed }), orientation,
+ *   rotation (text) and flip (null = unset).
+ */
+export function validate(state) {
+  const errors = {};
+  const need = (field, file, pattern, message) => {
+    if (!file) errors[field] = message;
+    else if (pattern && !pattern.test(file.name)) errors[field] = `${file.name}: ${message.replace(/^Load /, "use ")}`;
+  };
+  need("mri", state.mri, NIFTI, "Load the MRI (NIfTI).");
+  need("histology", state.histology, state.cleanslide ? CLEANSLIDE_SLIDE : SLIDE,
+    state.cleanslide ? "Load the raw slide (TIFF or PNG)." : "Load the histology (TIFF, PNG or JPEG).");
+  need("brainMask", state.brainMask, NIFTI, "Load the brain mask (NIfTI).");
+  if (!state.cleanslide) need("tissueMask", state.tissueMask, MASK, "Load the tissue mask (TIFF or PNG).");
+  if (!state.cleanslide && state.rgb && !TIFF.test(state.rgb.name)) errors.rgb = `${state.rgb.name}: use an RGB TIFF.`;
+
+  const pixel = parsePixelSize(state.pixelSize?.text);
+  if (pixel.error) errors.pixelSize = pixel.error;
+  else if (state.cleanslide && pixel.values.length === 2) errors.pixelSize = "cleanslide needs square pixels; give one value.";
+  else if (!state.pixelSize?.confirmed) errors.pixelSize = "Confirm the pixel size.";
+
+  if (!ORIENTATIONS.includes(state.orientation)) errors.orientation = "Set the cutting plane.";
+  const rotation = parseRotation(state.rotation);
+  if (rotation.error) errors.rotation = rotation.error;
+  if (!FLIPS.includes(state.flip)) errors.flip = "Set the flip (None if not mirrored).";
+  if (state.cleanslide) {
+    const threshold = parseBackgroundThreshold(state.threshold);
+    if (threshold.error) errors.threshold = threshold.error;
+  }
+  if (!PROFILES.includes(state.profile)) errors.profile = "Choose a profile.";
+  const ransac = parseRansacSampleSize(state.ransacSampleSize);
+  if (ransac.error) errors.ransacSampleSize = ransac.error;
+  return { errors, ready: Object.keys(errors).length === 0 };
+}
+
+/** Shell-quote one argument for bash. */
+export function shellQuote(argument) {
+  if (argument === "") return "''";
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(argument) ? argument : `'${argument.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The run: `histo2mri register` argv, its shell command and the BIDS sidecar.
+ * Throws when `validate(state)` is not ready.
+ */
+export function buildRun(state) {
+  const { errors, ready } = validate(state);
+  if (!ready) throw new Error(Object.values(errors)[0]);
+  const [x, y = x] = parsePixelSize(state.pixelSize.text).values;
+  const rotation = parseRotation(state.rotation).value;
+  const prefix = `out/${stem(state.histology.name)}`;
+  const argv = ["histo2mri", "register", "--histo", state.histology.name];
+  if (!state.cleanslide) argv.push("--histo-mask", state.tissueMask.name);
+  if (!state.cleanslide && state.rgb) argv.push("--histo-rgb", state.rgb.name);
+  argv.push(
+    "--mri", state.mri.name,
+    "--mri-mask", state.brainMask.name,
+    "-o", prefix,
+    "--orientation", state.orientation,
+    "--histo-pixel-size", ...pixelSizeText(x, y).split(" "),
+    "--rotation", formatNumber(rotation),
+    "--flip", state.flip,
+  );
+  if (state.cleanslide) argv.push("--cleanslide", "--cleanslide-background-threshold", parseBackgroundThreshold(state.threshold).value);
+  argv.push("--profile", state.profile);
+  const ransac = parseRansacSampleSize(state.ransacSampleSize).value;
+  if (ransac !== DEFAULT_RANSAC_SAMPLE_SIZE) argv.push("--ransac-sample-size", String(ransac));
+
+  const sidecar = {
+    ...(state.sidecar?.json && typeof state.sidecar.json === "object" && !Array.isArray(state.sidecar.json) ? state.sidecar.json : {}),
+    PixelSize: [Number(formatNumber(x)), Number(formatNumber(y))],
+    PixelSizeUnits: "um",
+    SectionOrientation: state.orientation,
+    SectionRotation: Number(formatNumber(rotation)),
+    SectionFlip: state.flip,
+  };
+  // The threshold the command passes to cleanslide; a sidecar's own value would otherwise disagree.
+  if (state.cleanslide) {
+    const threshold = parseBackgroundThreshold(state.threshold).value;
+    sidecar.BackgroundThreshold = threshold === "auto" ? "auto" : Number(threshold);
+  }
+  return {
+    argv,
+    command: commandText(argv),
+    sidecar,
+    sidecarText: `${JSON.stringify(sidecar, null, 2)}\n`,
+    sidecarName: state.sidecar?.name ?? sidecarName(state.histology.name),
+    mirrored: isMirrored(state.flip),
+  };
+}
+
+/** The argv as a bash command, one option and its values per line. */
+export function commandText(argv) {
+  const lines = [argv.slice(0, 2).map(shellQuote).join(" ")];
+  let current = null;
+  for (const argument of argv.slice(2)) {
+    if (/^--?[A-Za-z]/.test(argument)) {
+      if (current) lines.push(current);
+      current = argument;
+    } else {
+      current = `${current} ${shellQuote(argument)}`;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.join(" \\\n  ");
+}

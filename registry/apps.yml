@@ -2490,3 +2490,29 @@ apps:
       shared_runtime: false
       browser_test: true
       release: true
+  - id: histo-mri-mapper
+    path: histo-mri-mapper
+    catalog: microscopy
+    also_in: [neuro]
+    title: Histology to MRI Mapper
+    description: Set up a histology section and MRI for histo2mri
+    categories: [registration]
+    keywords: [histology, microscopy, section, slide, MRI, registration, histo2mri, cleanslide, curved surface, section mounting, BIDS, NextBrain, ex vivo, post-mortem]
+    anatomy: [brain]
+    modalities: [microscopy, mri]
+    inputs: [nifti, tiff, png]
+    hardware: cpu
+    legacy_domain: null
+    runtime: react-vite
+    model_manifest: null
+    asset_manifest_schema: null
+    source: neurodesk/webapps@local
+    license: MIT
+    maintainers: [neurodesk]
+    support_status: experimental
+    shell: imaging-workspace
+    ci:
+      toolchains: [node]
+      shared_runtime: false
+      browser_test: true
+      release: false
