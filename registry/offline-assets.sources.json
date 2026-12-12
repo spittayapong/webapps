@@ -10245,13 +10245,6 @@
         "license": "CC0-1.0"
       },
       {
-        "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.json",
-        "sha256": "23891165fb6a792339847ad4705d11816fffba6829a5f3280dbc31bdccd709f8",
-        "bytes": 262,
-        "kind": "example",
-        "license": "CC0-1.0"
-      },
-      {
         "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/anat/sub-NBP5716_T1w.nii.gz",
         "sha256": "f118b62166dda50adb094b7c37808116c54f4d535348318d76ff014052c706a6",
         "bytes": 29180867,
@@ -10269,13 +10262,6 @@
         "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.tif",
         "sha256": "c17f44cb9969f81ce32c091fec86537a8c2189c6e4e3b82277e89a2ec751c002",
         "bytes": 241584360,
-        "kind": "example",
-        "license": "CC0-1.0"
-      },
-      {
-        "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.json",
-        "sha256": "3cb6c2df5d8aa9c0251f02204c00d3713e943a9d0d17d804f08824f7b04f46ba",
-        "bytes": 263,
         "kind": "example",
         "license": "CC0-1.0"
       }

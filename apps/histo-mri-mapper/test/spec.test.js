@@ -1,18 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  backgroundThresholdFromSidecar,
   buildRun,
   commandText,
   parseBackgroundThreshold,
   parsePixelSize,
   parseRansacSampleSize,
   parseRotation,
-  pixelSizeFromSidecar,
   pixelSizeFromTiff,
   pixelSizeText,
   shellQuote,
-  sidecarName,
   validate,
 } from "../src/spec.js";
 
@@ -24,12 +21,10 @@ function complete(overrides = {}) {
     histology: file("sub-01_sample-A_stain-HE_desc-clean_BF.tif"),
     brainMask: file("sub-01_desc-brain_mask.nii.gz"),
     tissueMask: file("sub-01_sample-A_stain-HE_desc-tissue_mask.tif"),
-    rgb: null,
-    sidecar: null,
     cleanslide: false,
     threshold: "240",
     profile: "default",
-    pixelSize: { text: "4", confirmed: true },
+    pixelSize: { text: "4" },
     orientation: "coronal",
     rotation: "30",
     flip: "x",
@@ -42,13 +37,19 @@ test("a complete section is ready", () => {
 });
 
 test("nothing about the mounting or pixel size is defaulted", () => {
-  const { errors, ready } = validate(complete({ orientation: "", rotation: "", flip: null, pixelSize: { text: "", confirmed: false } }));
+  const { errors, ready } = validate(complete({ orientation: "", rotation: "", flip: null, pixelSize: { text: "" } }));
   assert.equal(ready, false);
   assert.deepEqual(Object.keys(errors).sort(), ["flip", "orientation", "pixelSize", "rotation"]);
 });
 
-test("an auto-filled pixel size must be confirmed", () => {
-  assert.equal(validate(complete({ pixelSize: { text: "4", confirmed: false } })).errors.pixelSize, "Confirm the pixel size.");
+test("a filled-in pixel size is used as it is; an empty or invalid one blocks the run", () => {
+  assert.equal(validate(complete({ pixelSize: { text: "4" } })).ready, true);
+  for (const text of ["", "  ", undefined]) {
+    assert.match(validate(complete({ pixelSize: { text } })).errors.pixelSize, /Enter the pixel size \(µm\)/);
+  }
+  assert.equal(validate(complete({ pixelSize: undefined })).ready, false);
+  assert.match(validate(complete({ pixelSize: { text: "0" } })).errors.pixelSize, /positive/);
+  assert.match(validate(complete({ pixelSize: { text: "-4" } })).errors.pixelSize, /positive/);
 });
 
 test("the flip None is a choice, distinct from not set", () => {
@@ -67,8 +68,8 @@ test("cleanslide makes the tissue mask, needs a TIFF or PNG slide and square pix
   assert.equal(validate(complete({ cleanslide: true, tissueMask: null })).ready, true);
   assert.ok(validate(complete({ cleanslide: true, histology: file("slide.jpg") })).errors.histology);
   assert.equal(validate(complete({ cleanslide: false, histology: file("slide.jpg") })).ready, true);
-  assert.match(validate(complete({ cleanslide: true, pixelSize: { text: "4 5", confirmed: true } })).errors.pixelSize, /square/);
-  assert.equal(validate(complete({ cleanslide: false, pixelSize: { text: "4 5", confirmed: true } })).ready, true);
+  assert.match(validate(complete({ cleanslide: true, pixelSize: { text: "4 5" } })).errors.pixelSize, /square/);
+  assert.equal(validate(complete({ cleanslide: false, pixelSize: { text: "4 5" } })).ready, true);
   assert.ok(validate(complete({ cleanslide: true, threshold: "300" })).errors.threshold);
 });
 
@@ -84,15 +85,6 @@ test("pixel size parsing", () => {
   assert.equal(pixelSizeText(4), "4");
   assert.equal(pixelSizeText(4, 5), "4 5");
   assert.equal(pixelSizeText(84.66666666), "84.6667");
-});
-
-test("a BIDS sidecar gives an exact pixel size in µm", () => {
-  assert.deepEqual(pixelSizeFromSidecar({ PixelSize: [4, 4], PixelSizeUnits: "um" }, "a.json"), { x: 4, y: 4, source: "a.json (PixelSize, um)" });
-  assert.equal(pixelSizeFromSidecar({ PixelSize: [0.004, 0.005], PixelSizeUnits: "mm" }).y, 5);
-  assert.equal(pixelSizeFromSidecar({ PixelSize: [400, 400], PixelSizeUnits: "nm" }).x, 0.4);
-  assert.equal(pixelSizeFromSidecar({ SectionFlip: "" }), null);
-  assert.throws(() => pixelSizeFromSidecar({ PixelSize: [4, 4] }), /PixelSizeUnits/);
-  assert.throws(() => pixelSizeFromSidecar({ PixelSize: [4], PixelSizeUnits: "um" }), /two positive/);
 });
 
 test("OME and ImageJ TIFFs are exact; plain TIFF tags are only a hint; none gives nothing", () => {
@@ -117,13 +109,12 @@ test("rotation and threshold parsing", () => {
   assert.ok(parseBackgroundThreshold("12.5").error);
 });
 
-test("the histo2mri register argv", () => {
-  const run = buildRun(complete({ rgb: file("sub-01_sample-A_stain-HE_desc-cleanrgb_BF.tif"), rotation: "-45" }));
+test("the histo2mri register argv, with no RGB or sidecar", () => {
+  const run = buildRun(complete({ rotation: "-45" }));
   assert.deepEqual(run.argv, [
     "histo2mri", "register",
     "--histo", "sub-01_sample-A_stain-HE_desc-clean_BF.tif",
     "--histo-mask", "sub-01_sample-A_stain-HE_desc-tissue_mask.tif",
-    "--histo-rgb", "sub-01_sample-A_stain-HE_desc-cleanrgb_BF.tif",
     "--mri", "sub-01_T1w.nii.gz",
     "--mri-mask", "sub-01_desc-brain_mask.nii.gz",
     "-o", "out/sub-01_sample-A_stain-HE_desc-clean_BF",
@@ -134,33 +125,17 @@ test("the histo2mri register argv", () => {
     "--profile", "default",
   ]);
   assert.equal(run.mirrored, true);
+  assert.equal(Object.hasOwn(run, "sidecar"), false);
   assert.match(run.command, /^histo2mri register \\\n {2}--histo /);
   assert.match(run.command, /--rotation -45 \\\n/);
 });
 
-test("with cleanslide the masks are left out and the threshold is passed", () => {
-  const run = buildRun(complete({ cleanslide: true, tissueMask: file("ignored.tif"), rgb: file("ignored_rgb.tif"), threshold: "auto", flip: "", pixelSize: { text: "4.5", confirmed: true }, profile: "he-cblock" }));
+test("with cleanslide the tissue mask is left out and the threshold is passed", () => {
+  const run = buildRun(complete({ cleanslide: true, tissueMask: file("ignored.tif"), threshold: "auto", flip: "", pixelSize: { text: "4.5" }, profile: "he-cblock" }));
   assert.ok(!run.argv.includes("--histo-mask") && !run.argv.includes("--histo-rgb"));
   assert.deepEqual(run.argv.slice(run.argv.indexOf("--flip"), run.argv.indexOf("--flip") + 2), ["--flip", ""]);
   assert.deepEqual(run.argv.slice(-5), ["--cleanslide", "--cleanslide-background-threshold", "auto", "--profile", "he-cblock"]);
   assert.match(run.command, /--flip '' \\\n/);
-});
-
-test("the sidecar of a cleanslide run records the threshold the command passes", () => {
-  const sidecar = { name: "sub-01_sample-A_stain-HE_BF.json", json: { PixelSize: [4, 4], PixelSizeUnits: "um", BackgroundThreshold: 235 } };
-  assert.equal(buildRun(complete({ cleanslide: true, threshold: "240", sidecar })).sidecar.BackgroundThreshold, 240);
-  assert.equal(buildRun(complete({ cleanslide: true, threshold: "auto", sidecar })).sidecar.BackgroundThreshold, "auto");
-  // Without cleanslide the threshold is not used, so the loaded sidecar's own value is kept.
-  assert.equal(buildRun(complete({ threshold: "240", sidecar })).sidecar.BackgroundThreshold, 235);
-  assert.equal(Object.hasOwn(buildRun(complete()).sidecar, "BackgroundThreshold"), false);
-});
-
-test("a sidecar's BackgroundThreshold fills the threshold field when it is valid", () => {
-  assert.equal(backgroundThresholdFromSidecar({ BackgroundThreshold: 235 }), "235");
-  assert.equal(backgroundThresholdFromSidecar({ BackgroundThreshold: 240.0 }), "240");
-  assert.equal(backgroundThresholdFromSidecar({ BackgroundThreshold: "AUTO" }), "auto");
-  for (const value of [undefined, 300, -1, "235", true, null]) assert.equal(backgroundThresholdFromSidecar({ BackgroundThreshold: value }), null);
-  assert.equal(backgroundThresholdFromSidecar(null), null);
 });
 
 test("the RANSAC sample size: default 5 is left out, 3 or more is passed, anything else is refused", () => {
@@ -176,30 +151,9 @@ test("the RANSAC sample size: default 5 is left out, 3 or more is passed, anythi
 });
 
 test("anisotropic pixels become X Y", () => {
-  const run = buildRun(complete({ pixelSize: { text: "4, 5", confirmed: true } }));
+  const run = buildRun(complete({ pixelSize: { text: "4, 5" } }));
   const at = run.argv.indexOf("--histo-pixel-size");
   assert.deepEqual(run.argv.slice(at, at + 3), ["--histo-pixel-size", "4", "5"]);
-  assert.deepEqual(run.sidecar.PixelSize, [4, 5]);
-});
-
-test("the sidecar holds the pixel size and mounting, keeping the loaded sidecar's other fields", () => {
-  const run = buildRun(complete({ sidecar: { name: "sub-01_sample-A_stain-HE_BF.json", json: { PixelSize: [1, 1], PixelSizeUnits: "mm", BodyPart: "BRAIN", SectionFlip: "y" } } }));
-  assert.equal(run.sidecarName, "sub-01_sample-A_stain-HE_BF.json");
-  assert.deepEqual(run.sidecar, {
-    PixelSize: [4, 4],
-    PixelSizeUnits: "um",
-    BodyPart: "BRAIN",
-    SectionFlip: "x",
-    SectionOrientation: "coronal",
-    SectionRotation: 30,
-  });
-  assert.deepEqual(JSON.parse(run.sidecarText), run.sidecar);
-});
-
-test("sidecar names follow BIDS", () => {
-  assert.equal(sidecarName("sub-01_sample-A_stain-HE_desc-clean_BF.tif"), "sub-01_sample-A_stain-HE_BF.json");
-  assert.equal(sidecarName("sub-01_sample-A_stain-HE_BF.ome.tif"), "sub-01_sample-A_stain-HE_BF.json");
-  assert.equal(sidecarName("slide 3.png"), "slide 3_BF.json");
 });
 
 test("buildRun refuses an incomplete section", () => {

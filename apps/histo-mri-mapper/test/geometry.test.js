@@ -157,3 +157,29 @@ test("an oblique volume without one axis per direction is refused", () => {
   const affine = [[0.7, 0.7, 0, 0], [0.7, 0.7, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   assert.throws(() => mriViewGeometry(affine, [4, 4, 4], "axial"), /do not cover/);
 });
+
+// The engine's rotation fixtures (exes/histo-mri-mapper/core/tests/rotation_fixtures.json, from
+// histo2mri.io rotate_in_plane + sitk.Flip + index_affine on a 13 × 9 synthetic slide): the
+// preview and stain mapping use histologyFrame, the engine its Rust port, so both must agree
+// with the same reference at 0°, ±90°, 180°, 270° and oblique angles.
+const engineRotation = JSON.parse(
+  readFileSync(new URL("../../../exes/histo-mri-mapper/core/tests/rotation_fixtures.json", import.meta.url), "utf8"),
+);
+
+for (const entry of engineRotation.cases) {
+  test(`histology ${engineRotation.width}×${engineRotation.height}, rotation ${entry.degrees}, flip "${entry.flip}", ${entry.pixel_size_mm.join("×")} mm: histologyFrame matches the engine fixture`, () => {
+    const frame = histologyFrame({
+      width: engineRotation.width,
+      height: engineRotation.height,
+      spacing: entry.pixel_size_mm,
+      rotation: entry.degrees,
+      flip: entry.flip,
+    });
+    assert.deepEqual(frame.size, entry.size_xy);
+    for (const [row, column] of [[0, 0], [0, 1], [0, 3], [1, 0], [1, 1], [1, 3]]) {
+      const actual = frame.hrToTif[row][column === 3 ? 2 : column];
+      const expected = entry.a_hr_to_tif[row][column];
+      assert.ok(Math.abs(actual - expected) < 1e-9, `A[${row}][${column}] ${actual} ≠ ${expected}`);
+    }
+  });
+}

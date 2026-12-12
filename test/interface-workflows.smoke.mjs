@@ -1601,7 +1601,7 @@ try {
     await page.locator('#flip').selectOption('x');
     await expect(page.locator('#mirroredValue')).toHaveText('Yes');
     await page.locator('#pixelSize').fill('8');
-    await expect(page.locator('#pixelConfirm')).toBeChecked();
+    await expect(page.locator('#runButton')).toBeEnabled();
     // Values chosen in Advanced settings must survive closing that section and its parent.
     const advanced = page.locator('#advancedSettings > summary');
     await expect(page.locator('#profile')).toBeHidden();
@@ -1617,7 +1617,7 @@ try {
     await expect(page.locator('#profile')).toHaveValue('he-cblock');
     await expect(page.locator('#rotation')).toHaveValue('90');
     await page.locator('#runButton').tap();
-    await expect(page.locator('#statusText')).toHaveText('Command and sidecar ready · mirrored: yes');
+    await expect(page.locator('#statusText')).toHaveText('Command ready · mirrored: yes');
     await expect(page.locator('#outputSection')).toHaveAttribute('open', '');
     await expect(page.locator('#resultList')).toContainText('histo2mri register command');
     // A changed mounting withdraws the exported command.

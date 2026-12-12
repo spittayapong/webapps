@@ -2,8 +2,8 @@
   {
     "id": "nextbrain-nbex919-he",
     "label": "H&E section, block P2.3 (NextBrain NB_EX9-19)",
-    "description": "A coronal H&E section (block P2.3, section 06) from NextBrain hemisphere NB_EX9-19. Full-resolution raw slide at 4 µm with its BIDS sidecar, the pseudo-T1 MRI at 0.4 mm and a SynthSeg brain mask (NextBrain, Casamitjana et al. 2025, CC0 1.0). The slide is shown downsampled; the command names the original file.",
-    "expectedResult": "The sidecar fills the mounting (coronal, 0°, flip x), the 4 µm pixel size and cleanslide's background threshold 235; confirm the pixel size, then export the histo2mri register command with --cleanslide and --ransac-sample-size 3.",
+    "description": "A coronal H&E section (block P2.3, section 06) from NextBrain hemisphere NB_EX9-19. Full-resolution raw slide at 4 µm, the pseudo-T1 MRI at 0.4 mm and a SynthSeg brain mask (NextBrain, Casamitjana et al. 2025, CC0 1.0). The slide is shown downsampled; the command names the original file.",
+    "expectedResult": "The example fills the mounting (coronal, 0°, flip x), the 4 µm pixel size and cleanslide's background threshold 235; Run in browser is ready at once, or export the histo2mri register command with --cleanslide and --ransac-sample-size 3.",
     "parameters": {
       "cleanslide": true,
       "ransacSampleSize": 3
@@ -32,22 +32,12 @@
         "sha256": "c1b9731bbd49d12ee151bb07256abc6d7d1b5594718a68de097a2dc3fc84b242",
         "bytes": 165496476,
         "license": "CC0-1.0"
-      },
-      {
-        "role": "sidecar",
-        "name": "sub-NBEX919_sample-P2306_stain-HE_BF.json",
-        "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBEX919/micr/sub-NBEX919_sample-P2306_stain-HE_BF.json",
-        "sha256": "23891165fb6a792339847ad4705d11816fffba6829a5f3280dbc31bdccd709f8",
-        "bytes": 262,
-        "license": "CC0-1.0"
       }
     ],
     "automation": {
       "roles": {
-        "brain-mask": "brainMask",
-        "sidecar": null
+        "brain-mask": "brainMask"
       },
-      "reason": "The sidecar's pixel size, mounting and background threshold are given as the run parameters below.",
       "parameters": {
         "orientation": "coronal",
         "rotation": 0,
@@ -63,8 +53,8 @@
   {
     "id": "nextbrain-nbp5716-lfb",
     "label": "LFB section, block P3.1 (NextBrain NB_P57-16)",
-    "description": "A coronal Luxol fast blue section (block P3.1, section 09) from NextBrain hemisphere NB_P57-16. Full-resolution raw slide at 4 µm with its BIDS sidecar, the pseudo-T1 MRI at 0.4 mm and a SynthSeg brain mask (NextBrain, Casamitjana et al. 2025, CC0 1.0). The slide is shown downsampled; the command names the original file.",
-    "expectedResult": "The sidecar fills the mounting (coronal, 0°, flip x), the 4 µm pixel size and cleanslide's background threshold 240; confirm the pixel size, then export the histo2mri register command with --cleanslide and --ransac-sample-size 3.",
+    "description": "A coronal Luxol fast blue section (block P3.1, section 09) from NextBrain hemisphere NB_P57-16. Full-resolution raw slide at 4 µm, the pseudo-T1 MRI at 0.4 mm and a SynthSeg brain mask (NextBrain, Casamitjana et al. 2025, CC0 1.0). The slide is shown downsampled; the command names the original file.",
+    "expectedResult": "The example fills the mounting (coronal, 0°, flip x), the 4 µm pixel size and cleanslide's background threshold 240; Run in browser is ready at once, or export the histo2mri register command with --cleanslide and --ransac-sample-size 3.",
     "parameters": {
       "cleanslide": true,
       "ransacSampleSize": 3
@@ -93,22 +83,12 @@
         "sha256": "c17f44cb9969f81ce32c091fec86537a8c2189c6e4e3b82277e89a2ec751c002",
         "bytes": 241584360,
         "license": "CC0-1.0"
-      },
-      {
-        "role": "sidecar",
-        "name": "sub-NBP5716_sample-P3109_stain-LFB_BF.json",
-        "url": "https://huggingface.co/datasets/spittayapong/histo2mri-example-data/resolve/f29db3adbe905adcdc1245c8e6b49164f50b75fc/sub-NBP5716/micr/sub-NBP5716_sample-P3109_stain-LFB_BF.json",
-        "sha256": "3cb6c2df5d8aa9c0251f02204c00d3713e943a9d0d17d804f08824f7b04f46ba",
-        "bytes": 263,
-        "license": "CC0-1.0"
       }
     ],
     "automation": {
       "roles": {
-        "brain-mask": "brainMask",
-        "sidecar": null
+        "brain-mask": "brainMask"
       },
-      "reason": "The sidecar's pixel size, mounting and background threshold are given as the run parameters below.",
       "parameters": {
         "orientation": "coronal",
         "rotation": 0,

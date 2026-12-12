@@ -1,8 +1,11 @@
-// Histology to MRI Mapper: sets up one histology section for histo2mri (curved-surface PyTorch
-// registration, run outside the browser). The page loads the MRI and the section, shows the MRI
-// slice and the mounted section the way histo2mri.io will load them (src/section-geometry.js), and exports
-// the `histo2mri register` command and the BIDS sidecar (src/spec.js). Nothing is uploaded.
+// Histology to MRI Mapper: sets up one histology section for histo2mri (curved-surface
+// registration). The page loads the MRI and the section, shows the MRI slice and the mounted
+// section the way histo2mri.io will load them (src/section-geometry.js), and either registers a
+// cleaned section here (Run in browser: @neurodesk/histo-mri-mapper, histo2mri v0.1.1 in
+// WebAssembly, in src/registration-worker.js) or exports the `histo2mri register` command
+// (src/spec.js) for the container. Nothing is uploaded.
 import "@neurodesk/webapp-components/styles/imaging-workspace.css";
+import "./mri-on-histo.css";
 import NiiVue, { MULTIPLANAR_TYPE, SHOW_RENDER, SLICE_TYPE } from "@niivue/niivue";
 import { mountImagingWorkspace } from "@neurodesk/webapp-components/core/mount-imaging-workspace";
 import {
@@ -29,16 +32,18 @@ import { previewFromSums } from "./histology.js";
 import {
   DEFAULT_BACKGROUND_THRESHOLD,
   DEFAULT_RANSAC_SAMPLE_SIZE,
-  backgroundThresholdFromSidecar,
   buildRun,
   parseBackgroundThreshold,
   parsePixelSize,
-  pixelSizeFromSidecar,
   pixelSizeText,
   validate,
 } from "./spec.js";
-import { CHECKER_TILE, composeSheet, greyColours, isColourImage, matchMri, mriGrey, sheetCentre, sheetSliceSpan, stainColours, voxelToWorld, worldToVoxel } from "./result.js";
+import { CHECKER_TILE, greyColours, isColourImage, matchMri, mriGrey, renderSheet, sheetCentre, sheetSliceSpan, stainColours, voxelToWorld, worldToVoxel } from "./result.js";
 import { cleanPreview } from "./clean-preview.js";
+import { browserRunReadiness, browserWorkerCount, cleanslideLine, cleanslideWorkingUm, engineSettings, exportMetaFor, outputNames, progressOf, runLog, stageLine } from "./browser-run.js";
+import { createMriOnHisto, mriVolumeFromNifti, sheetBox, sheetCoverage, sheetWindow, slideFrame, volumeRange } from "./mri-on-histo.js";
+import { createMriOnHistoView } from "./mri-on-histo-view.js";
+import { createStripPool, exportDescription, exportMriOnHistoTiff, mriOnHistoName } from "./mri-on-histo-export.js";
 import examples from "../examples.json";
 
 const $ = (id) => document.getElementById(id);
@@ -47,8 +52,9 @@ const SLIDE = /\.(tiff?|png|jpe?g)$/i;
 const NPZ = /\.npz$/i;
 // The histology overlay is written on the MRI's whole grid with the MRI's header kept verbatim.
 // A box around the sheet alone would be a few MB instead of 4 bytes per MRI voxel, but NiiVue
-// 1.0.0-rc.26 misplaces an RGBA32 overlay whose grid differs from the base volume's (a scalar
-// overlay with the same box header lands correctly), so the box is not used.
+// misplaces and stretches an RGBA32 overlay whose grid differs from the base volume's (seen on
+// 1.0.0-rc.26 and again on rc.186; a scalar overlay with the same box header lands correctly),
+// so the box is not used.
 const OVERLAY_EXTENT = "full";
 
 const workspace = mountImagingWorkspace({
@@ -81,6 +87,7 @@ function viewerReady() {
     viewer.createExtensionContext().on("locationChange", (event) => {
       $("location").textContent = event.detail.string;
       followCrosshair(event.detail);
+      followCrosshairOnSlide(event.detail);
     });
   });
   return attached;
@@ -107,7 +114,7 @@ toolbar.addEventListener("nd-view-change", ({ detail }) => {
 toolbar.addEventListener("nd-overlay-change", ({ detail }) => {
   histologyOpacity = detail.value;
   const index = volumeIndex(roles.overlay);
-  if (index >= 0 && overlayVisible) void viewer.setVolume(index, { opacity: detail.value });
+  if (index >= 0) void viewer.setVolume(index, { opacity: detail.value });
 });
 function syncOpacitySlider() {
   const value = histologyOpacity;
@@ -139,24 +146,32 @@ const state = {
   histology: null, // { file, info } (info from readHistology)
   brainMask: null, // { file, header }
   tissueMask: null, // { file, size: [w, h] }
-  rgb: null, // { file }
-  sidecar: null, // { file, json }
 };
 let geometry = null;
-let pixelOrigin = null; // "metadata" | "hint" | "manual"
-let thresholdTouched = false; // typed by the person: a sidecar's BackgroundThreshold does not replace it
+let pixelOrigin = null; // "metadata" | "hint" | "manual" | "example"
 let busy = false;
 // Set once the user picks a greyscale Colour by hand; until then a result shows in stain colour
 // whenever its colour slide is loaded. A new or removed result clears it.
 let colourChosen = false;
-// Masks, RGB and sidecar files still loading: the export waits for them.
+// Masks still loading: the export waits for them.
 let pendingLoads = 0;
 let current = null;
 let exported = null; // { run, results } of the last export
+let browserRun = null; // { results } of the last in-browser registration: its grid and run log
+let registration = null; // the in-browser registration's worker while it runs
 // The registration result: the transform grid, whether the loaded MRI is the run's, the stain
 // colours when a matching colour slide is loaded, and the overlay written from them.
 // `centre` (sheetCentre) and `span` (sheetSliceSpan) are computed once per grid.
 const result = { file: null, grid: null, match: null, mriGrey: null, stain: null, overlay: null, centre: null, span: null };
+// The MRI on histology view (src/mri-on-histo-view.js) and what it was opened for: `key` names the
+// grid, MRI, slide and run layout; `mapper` answers crosshair questions on this thread.
+const MOH_WORKERS = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
+const MOH_MODES = { blend: "Blend", checkerboard: "Checkerboard", mri: "MRI only", histology: "Histology only" };
+const moh = { view: null, key: null, mapper: null, volume: null, range: null, window: null, pickedWorld: null, pickedText: "", problem: "" };
+// The full-resolution MRI on histology download (src/mri-on-histo-export.js): its strip workers,
+// and the last file written, kept as an Output row until Clear all.
+const EXPORT_WORKERS = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+let mohExport = null; // { file }
 
 // --- Inputs: the MRI and the histology section, each in its own shared file field.
 const FIELD_TEXT = { mri: "Drop the MRI (NIfTI)", histology: "Drop the histology section" };
@@ -219,6 +234,11 @@ async function openHistology(file, signal) {
   signal?.throwIfAborted();
   if (histology.preview) log.log(`${file.name}: Gaussian-smoothed preview ${histology.preview.width}×${histology.preview.height} in ${((performance.now() - started) / 1000).toFixed(1)} s`, "info");
   state.histology = { file, info: histology };
+  // A slide of one's own takes its pixel size from its own metadata, not from an earlier example.
+  if (pixelOrigin === "example" && !exampleLoading) {
+    $("pixelSize").value = "";
+    pixelOrigin = null;
+  }
   applyPixelMetadata();
   const preview = histology.preview ? "" : ` · ${histology.note}`;
   showField("histology", file, `${file.name} · ${histology.width}×${histology.height} · ${histology.format.toUpperCase()}${preview}`);
@@ -323,8 +343,8 @@ function loadFailed(error) {
   else status(error?.message || String(error), true);
 }
 
-// Either field takes either image: NIfTI files are the MRI, slides the histology and a JSON
-// file the sidecar, so a drop or a choice on the wrong field still lands where it belongs.
+// Either field takes either image: NIfTI files are the MRI and slides the histology, so a drop
+// or a choice on the wrong field still lands where it belongs.
 // The page drop fills both fields in one turn; collecting them first loads them together.
 let incoming = [];
 function receive(files) {
@@ -349,11 +369,9 @@ async function importFiles(batch) {
   }
   const mri = files.find((file) => NIFTI.test(file.name));
   const slide = files.find((file) => SLIDE.test(file.name));
-  const sidecar = files.find((file) => /\.json$/i.test(file.name));
   const grid = files.find((file) => NPZ.test(file.name));
-  if (sidecar) void loadSecondary("sidecarInput", sidecar);
   if (!mri && !slide && !grid) {
-    if (!sidecar && files.length) status(`${files[0].name}: choose the MRI as a NIfTI file, the histology as a TIFF, PNG or JPEG file, or a result .npz.`, true);
+    if (files.length) status(`${files[0].name}: choose the MRI as a NIfTI file, the histology as a TIFF, PNG or JPEG file, or a result .npz.`, true);
     return;
   }
   const names = [mri, slide, grid].filter(Boolean).map((file) => file.name);
@@ -373,9 +391,10 @@ async function importFiles(batch) {
   }
 }
 
-// An example is one whole case: the MRI, its brain mask, the raw slide and its BIDS sidecar (roles
-// mri, brain-mask, section and sidecar of examples.json; tissue-mask and rgb are read too), plus the example's own `parameters`
-// (cleanslide, ransacSampleSize). The files are downloaded verified and kept as they are; only the
+// An example is one whole case: the MRI, its brain mask and the raw slide (roles mri, brain-mask
+// and section of examples.json; tissue-mask is read too), plus its settings: the example's own
+// `parameters` (cleanslide, ransacSampleSize) over `automation.parameters` (mounting, pixel size,
+// background threshold, profile). The files are downloaded verified and kept as they are; only the
 // preview is downsampled. The fields are the app's own pickers, so the menu lists only the examples.
 let exampleLoading = false;
 const exampleControl = createExampleSelector({
@@ -395,17 +414,15 @@ const exampleControl = createExampleSelector({
           assertCurrent();
           const byRole = Object.fromEntries(example.files.map((asset, index) => [asset.role, files[index]]));
           if (!byRole.mri || !byRole.section) throw new Error(`${example.label} needs an mri and a section file.`);
-          // Nothing of the previous case survives: masks, RGB, sidecar, result and mounting.
+          // Nothing of the previous case survives: masks, result and mounting.
           await resetCase();
           if (byRole["brain-mask"]) await readBrainMask(byRole["brain-mask"]);
           await openMri(byRole.mri, loadSignal);
           assertCurrent();
-          if (byRole.sidecar) await loadSidecar(byRole.sidecar);
           await openHistology(byRole.section, loadSignal);
           assertCurrent();
           if (byRole["tissue-mask"]) await loadTissueMask(byRole["tissue-mask"]);
-          if (byRole.rgb) await loadRgb(byRole.rgb);
-          applyExampleParameters(example.parameters ?? {});
+          applyExampleParameters({ ...example.automation?.parameters, ...example.parameters });
         } finally {
           taskSignal.removeEventListener("abort", onAppAbort);
         }
@@ -422,7 +439,7 @@ const exampleControl = createExampleSelector({
 });
 $("exampleControl").append(exampleControl);
 
-// --- Secondary inputs: brain mask, tissue mask, RGB histology and the BIDS sidecar.
+// --- Secondary inputs: brain mask and tissue mask.
 function showInfo(id, text) {
   $(id).hidden = !text;
   $(id).textContent = text ?? "";
@@ -467,54 +484,34 @@ async function imageSize(file) {
   return [header.width, header.height];
 }
 
+// A loaded tissue mask is the one histo2mri uses: loading one turns --cleanslide off, which
+// would otherwise make its own mask and ignore it.
 async function loadTissueMask(file) {
   const size = await imageSize(file);
   state.tissueMask = { file, size };
   showInfo("tissueMaskInfo", `${file.name} · ${size.join("×")}`);
+  $("clearTissueMask").hidden = false;
   reportFiles($("tissueMaskInput"), file);
+  if ($("cleanslide").checked) {
+    $("cleanslide").checked = false;
+    log.log(`${file.name}: --cleanslide turned off, so histo2mri uses this tissue mask`, "info");
+  }
 }
 
-async function loadRgb(file) {
-  const size = await imageSize(file);
-  state.rgb = { file, size, info: null };
-  showInfo("rgbInfo", `${file.name} · ${size.join("×")}`);
-  reportFiles($("rgbInput"), file);
-  await updateStain();
-}
-
-async function loadSidecar(file) {
-  let json;
-  try {
-    json = JSON.parse(await file.text());
-  } catch {
-    throw new Error(`${file.name} is not valid JSON.`);
-  }
-  if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error(`${file.name} must hold a JSON object.`);
-  state.sidecar = { file, json };
-  showInfo("sidecarInfo", file.name);
-  reportFiles($("sidecarInput"), file);
-  // The person's own sidecar may already record the mounting; fill only what is not set.
-  if (!$("orientation").value && ["axial", "coronal", "sagittal"].includes(String(json.SectionOrientation).toLowerCase())) {
-    $("orientation").value = String(json.SectionOrientation).toLowerCase();
-    updateGeometry({ recentre: true });
-  }
-  if (!$("rotation").value.trim() && Number.isFinite(json.SectionRotation)) $("rotation").value = String(json.SectionRotation);
-  if ($("flip").value === "unset" && typeof json.SectionFlip === "string" && /^(|x|y|xy|yx)$/i.test(json.SectionFlip.trim())) {
-    const flip = json.SectionFlip.trim().toLowerCase();
-    $("flip").value = flip === "" ? "none" : flip === "yx" ? "xy" : flip;
-  }
-  const threshold = backgroundThresholdFromSidecar(json);
-  if (threshold && !thresholdTouched) $("threshold").value = threshold;
-  log.log(`${file.name}: read PixelSize, Section* and BackgroundThreshold fields where present`, "info");
-  applyPixelMetadata();
+$("clearTissueMask").addEventListener("click", () => {
+  if (busy || !state.tissueMask) return;
+  exampleControl.reset();
+  state.tissueMask = null;
+  showInfo("tissueMaskInfo", null);
+  $("clearTissueMask").hidden = true;
+  reportFiles($("tissueMaskInput"), null);
+  status(state.histology ? "Tissue mask removed: load another, or turn on --cleanslide to make one" : "Tissue mask removed");
   changed();
-}
+});
 
 const LOADERS = {
   brainMaskInput: { load: loadBrainMask, drop: "brainMaskDrop", key: "brainMask" },
   tissueMaskInput: { load: loadTissueMask, drop: "tissueMaskDrop", key: "tissueMask" },
-  rgbInput: { load: loadRgb, drop: "rgbDrop", key: "rgb" },
-  sidecarInput: { load: loadSidecar, drop: "sidecarDrop", key: "sidecar" },
 };
 
 async function loadSecondary(id, file) {
@@ -522,8 +519,9 @@ async function loadSecondary(id, file) {
   pendingLoads += 1;
   changed();
   try {
+    const cleanslide = $("cleanslide").checked;
     await load(file);
-    status(`${file.name} loaded`);
+    status(cleanslide && !$("cleanslide").checked ? `${file.name} loaded · --cleanslide turned off, so this tissue mask is used` : `${file.name} loaded`);
   } catch (error) {
     status(error.message, true);
   } finally {
@@ -554,6 +552,7 @@ async function resetCase() {
     reportFiles($(id), null);
   }
   $("clearBrainMask").hidden = true;
+  $("clearTissueMask").hidden = true;
   Object.assign(result, { file: null, grid: null, match: null, mriGrey: null, stain: null, grey: null, centre: null, span: null });
   showInfo("resultInfo", null);
   $("clearResult").hidden = true;
@@ -567,18 +566,18 @@ async function resetCase() {
   colourChosen = false;
   setMriOpacity(1);
   exported = null;
+  browserRun = null;
+  mohExport = null;
   renderResults();
   $("orientation").value = "";
   $("rotation").value = "";
   $("flip").value = "unset";
   $("pixelSize").value = "";
-  $("pixelConfirm").checked = false;
   pixelOrigin = null;
   setPixelSource(null);
   $("cleanslide").checked = false;
   $("threshold").value = DEFAULT_BACKGROUND_THRESHOLD;
-  thresholdTouched = false;
-  $("cleanView").value = "rgb";
+  $("cleanView").value = "raw";
   $("profile").value = "default";
   $("ransacSampleSize").value = String(DEFAULT_RANSAC_SAMPLE_SIZE);
   applyPixelMetadata();
@@ -590,8 +589,49 @@ async function resetCase() {
   changed();
 }
 
-// The run settings an example states in its `parameters`, by their automation.json names.
+// Clear all: the whole case and the example menu at once, as on a fresh page, without reloading.
+// The MRI on histology view and its tile workers close with the result (syncMohView).
+function caseStarted() {
+  return Object.values(state).some(Boolean) || Boolean(result.file || exported || browserRun || mohExport)
+    || Boolean($("orientation").value || $("rotation").value.trim() || $("pixelSize").value.trim())
+    || $("flip").value !== "unset" || $("cleanslide").checked
+    || $("threshold").value !== String(DEFAULT_BACKGROUND_THRESHOLD) || $("profile").value !== "default"
+    || $("ransacSampleSize").value !== String(DEFAULT_RANSAC_SAMPLE_SIZE);
+}
+
+function updateClearAll() {
+  $("clearAll").disabled = busy || pendingLoads > 0 || !caseStarted();
+}
+
+$("clearAll").addEventListener("click", () => {
+  if (busy || pendingLoads) return;
+  exampleControl.reset();
+  void enqueue(async () => {
+    await resetCase();
+    $("resultSection").open = false;
+    $("outputSection").open = false;
+    // An empty bar and no elapsed time, as on a fresh page.
+    progress.end(null, { success: false });
+    progress.stopTimer(true);
+    status("Cleared");
+  });
+});
+
+// The run settings an example states, by their automation.json names. The example's pixel size is
+// used as it is, like a calibrated one; the mounting is the example's own.
 function applyExampleParameters(parameters) {
+  if (["axial", "coronal", "sagittal"].includes(parameters.orientation)) {
+    $("orientation").value = parameters.orientation;
+    updateGeometry({ recentre: true });
+  }
+  if (Number.isFinite(parameters.rotation)) $("rotation").value = String(parameters.rotation);
+  if (typeof parameters.flip === "string" && ["", "x", "y", "xy"].includes(parameters.flip)) $("flip").value = parameters.flip === "" ? "none" : parameters.flip;
+  if (Array.isArray(parameters.pixelSizeUm) && parameters.pixelSizeUm.length) {
+    $("pixelSize").value = pixelSizeText(...parameters.pixelSizeUm);
+    pixelOrigin = "example";
+    setPixelSource("From the example.");
+    applyPixelMetadata();
+  }
   if (typeof parameters.cleanslide === "boolean") $("cleanslide").checked = parameters.cleanslide;
   if (parameters.backgroundThreshold !== undefined) $("threshold").value = String(parameters.backgroundThreshold);
   if (parameters.profile) $("profile").value = parameters.profile;
@@ -600,39 +640,30 @@ function applyExampleParameters(parameters) {
   changed();
 }
 
-// --- Pixel size: exact values are filled in but must be confirmed; file tags are only a hint.
+// --- Pixel size: a calibrated value (OME or ImageJ TIFF) is filled in and used as is; plain TIFF
+// tags are only a hint to apply; otherwise the field stays empty. Never defaulted.
 function setPixelSource(text) {
   $("pixelSource").hidden = !text;
   $("pixelSource").textContent = text ?? "";
 }
 
 function pixelMetadata() {
-  let exact = null;
-  if (state.sidecar) {
-    try {
-      exact = pixelSizeFromSidecar(state.sidecar.json, "BIDS sidecar");
-    } catch (error) {
-      log.log(error.message, "warning");
-    }
-  }
-  return { exact: exact ?? state.histology?.info.pixel.exact ?? null, hint: state.histology?.info.pixel.hint ?? null };
+  return { exact: state.histology?.info.pixel.exact ?? null, hint: state.histology?.info.pixel.hint ?? null };
 }
 
 function applyPixelMetadata() {
   const { exact, hint } = pixelMetadata();
-  if (pixelOrigin !== "manual") {
+  if (pixelOrigin !== "manual" && pixelOrigin !== "example") {
     if (exact) {
       $("pixelSize").value = pixelSizeText(exact.x, exact.y);
-      $("pixelConfirm").checked = false;
       pixelOrigin = "metadata";
-      setPixelSource(`From ${exact.source}. Check it, then confirm.`);
+      setPixelSource(`From ${exact.source}.`);
     } else if (pixelOrigin === "metadata" || (pixelOrigin === "hint" && !hint)) {
       $("pixelSize").value = "";
-      $("pixelConfirm").checked = false;
       pixelOrigin = null;
     }
   }
-  const showHint = Boolean(hint && !exact);
+  const showHint = Boolean(hint && !exact && pixelOrigin !== "example");
   $("pixelHint").hidden = !showHint;
   $("pixelHint").textContent = showHint ? `${hint.text}; often a nominal value.` : "";
   $("applyPixelHint").hidden = !showHint;
@@ -646,18 +677,15 @@ $("applyPixelHint").addEventListener("click", () => {
   const { hint } = pixelMetadata();
   if (!hint) return;
   $("pixelSize").value = pixelSizeText(hint.x, hint.y);
-  $("pixelConfirm").checked = true;
   pixelOrigin = "hint";
-  setPixelSource("Applied from the file tags and confirmed.");
+  setPixelSource("Applied from the file tags.");
   changed();
 });
 $("pixelSize").addEventListener("input", () => {
   pixelOrigin = $("pixelSize").value.trim() ? "manual" : null;
-  $("pixelConfirm").checked = Boolean(pixelOrigin);
   setPixelSource(pixelOrigin ? "Entered by hand." : null);
   changed();
 });
-$("pixelConfirm").addEventListener("change", changed);
 
 // --- Mounting.
 function flipValue() {
@@ -682,11 +710,14 @@ $("orientation").addEventListener("change", () => {
   updateGeometry({ recentre: true });
   changed();
 });
-for (const id of ["cleanslide", "profile", "cleanView"]) $(id).addEventListener("change", changed);
-$("threshold").addEventListener("input", () => {
-  thresholdTouched = true;
+for (const id of ["profile", "cleanView"]) $(id).addEventListener("change", changed);
+$("cleanslide").addEventListener("change", () => {
+  if ($("cleanslide").checked && state.tissueMask) {
+    status(`--cleanslide makes its own tissue mask and ignores ${state.tissueMask.file.name}; remove it, or turn --cleanslide off to use it`);
+  }
   changed();
 });
+$("threshold").addEventListener("input", changed);
 $("ransacSampleSize").addEventListener("input", changed);
 
 function updateGeometry({ recentre = false } = {}) {
@@ -705,10 +736,10 @@ function updateGeometry({ recentre = false } = {}) {
   syncCrosshair();
 }
 
-// The registered sheet on the run's own MRI: the 3D panel and the slider then follow the run's
-// cutting plane.
+// The run's result on its own MRI, in either result view: the 3D panel and the slider then follow
+// the run's cutting plane.
 function matchedSheet() {
-  return sheetView() && Boolean(result.match?.ok && result.match.geometry);
+  return resultView() && Boolean(result.match?.ok && result.match.geometry);
 }
 
 // The layout the Slice slider steps through: the run's when its sheet is shown on its MRI,
@@ -764,13 +795,11 @@ function formState() {
     histology: named(state.histology),
     brainMask: named(state.brainMask),
     tissueMask: named(state.tissueMask),
-    rgb: named(state.rgb),
-    sidecar: state.sidecar ? { name: state.sidecar.file.name, json: state.sidecar.json } : null,
     cleanslide: $("cleanslide").checked,
     threshold: $("threshold").value,
     profile: $("profile").value,
     ransacSampleSize: $("ransacSampleSize").value,
-    pixelSize: { text: $("pixelSize").value, confirmed: $("pixelConfirm").checked },
+    pixelSize: { text: $("pixelSize").value },
     orientation: $("orientation").value,
     rotation: $("rotation").value,
     flip: flipValue(),
@@ -785,11 +814,9 @@ function gridErrors() {
   }
   const histology = state.histology?.info;
   const cleanslide = $("cleanslide").checked;
-  for (const key of ["tissueMask", "rgb"]) {
-    const size = state[key]?.size;
-    if (!cleanslide && histology && size && (size[0] !== histology.width || size[1] !== histology.height)) {
-      errors[key] = `The ${key === "rgb" ? "RGB image" : "tissue mask"} is ${size.join("×")}, the histology ${histology.width}×${histology.height}.`;
-    }
+  const size = state.tissueMask?.size;
+  if (!cleanslide && histology && size && (size[0] !== histology.width || size[1] !== histology.height)) {
+    errors.tissueMask = `The tissue mask is ${size.join("×")}, the histology ${histology.width}×${histology.height}.`;
   }
   return errors;
 }
@@ -799,23 +826,34 @@ function currentErrors() {
   return { ...errors, ...gridErrors() };
 }
 
+// Once a slide is loaded, a missing or invalid pixel size is named first, right above the run
+// buttons: it is the one input the files may not record.
+function errorList() {
+  const errors = currentErrors();
+  const { pixelSize, ...rest } = errors;
+  return state.histology && pixelSize ? [pixelSize, ...Object.values(rest)] : Object.values(errors);
+}
+
 function changed() {
+  syncMohView();
   const cleanslide = $("cleanslide").checked;
   $("thresholdField").hidden = !cleanslide;
   $("cleanViewField").hidden = !cleanslide;
-  for (const id of ["tissueMaskDrop", "rgbDrop"]) $(id).hidden = cleanslide;
-  $("tissueMaskInfo").hidden = cleanslide || !state.tissueMask;
-  $("rgbInfo").hidden = cleanslide || !state.rgb;
+  // The tissue mask stays loadable either way; with --cleanslide the hint says what happens to it.
   $("cleanslideHint").hidden = !cleanslide;
+  $("cleanslideHint").textContent = state.tissueMask
+    ? "--cleanslide ignores the loaded tissue mask and makes its own; remove the mask or turn --cleanslide off to use it."
+    : "cleanslide will make the tissue mask if none is loaded.";
 
   const mirrored = isMirrored(flipValue());
   $("mirroredValue").textContent = mirrored === null ? "Not set" : mirrored ? "Yes" : "No";
 
-  const errors = Object.values(currentErrors());
+  const errors = errorList();
   const anything = Object.values(state).some(Boolean);
   $("exportMessage").hidden = !anything || !errors.length;
   $("exportMessage").textContent = errors.length > 1 ? `${errors[0]} (${errors.length - 1} more)` : errors[0] ?? "";
   $("runButton").disabled = busy || pendingLoads > 0 || errors.length > 0;
+  updateBrowserRun();
 
   $("emptyState").hidden = Boolean(state.mri || state.histology || result.grid);
   if (exported) {
@@ -824,6 +862,7 @@ function changed() {
     if (!result.overlay) $("outputSection").open = false;
     log.log("Inputs changed; export again for an up-to-date command.", "info");
   }
+  updateClearAll();
   drawMri();
   drawHistology();
 }
@@ -831,39 +870,65 @@ function changed() {
 function setBusy(value) {
   busy = value;
   for (const field of Object.values(fields)) field.disabled = value;
-  for (const id of ["clearMri", "clearHistology", "clearBrainMask"]) $(id).disabled = value;
+  for (const id of ["clearMri", "clearHistology", "clearBrainMask", "clearTissueMask"]) $(id).disabled = value;
   // A loading example keeps its own Cancel; the menu disables itself while it loads.
   if (!exampleLoading) exampleControl.disabled = value;
   resultField.disabled = value;
-  for (const id of [...Object.keys(LOADERS), ...RESULT_CONTROLS, "clearResult", "orientation", "rotation", "rotateCcw", "rotateCw", "flip", "pixelSize", "pixelConfirm", "applyPixelHint", "cleanslide", "threshold", "cleanView", "profile", "ransacSampleSize"]) $(id).disabled = value;
+  for (const id of [...Object.keys(LOADERS), ...RESULT_CONTROLS, "clearResult", "orientation", "rotation", "rotateCcw", "rotateCw", "flip", "pixelSize", "applyPixelHint", "cleanslide", "threshold", "cleanView", "profile", "ransacSampleSize"]) $(id).disabled = value;
   // Stain colour stays unavailable without a matching colour slide, busy or not.
   if (!value) updateColourOptions();
   // The tile size belongs to the 2D checkerboard sheet view only.
   $("checkerTile").disabled = value || $("sheetMode").value !== "checkerboard";
+  updateMohDownload();
   results.inert = value;
   $("runButton").disabled = value || pendingLoads > 0 || Object.keys(currentErrors()).length > 0;
+  updateBrowserRun();
+  updateClearAll();
+}
+
+// Run in browser: enabled for a cleaned TIFF slide with its tissue mask, or a raw TIFF/PNG slide
+// with --cleanslide, at any rotation (the engine's scope, src/browser-run.js). What only the in-browser run lacks is said under it; the
+// export's own problems are already listed above it.
+function browserReadiness() {
+  const readiness = browserRunReadiness(formState());
+  const gridError = Object.values(gridErrors())[0];
+  return readiness.ready && gridError ? { ready: false, blocker: false, reason: gridError } : readiness;
+}
+
+function updateBrowserRun() {
+  const readiness = browserReadiness();
+  const anything = Object.values(state).some(Boolean);
+  $("browserRunButton").disabled = busy || pendingLoads > 0 || !readiness.ready;
+  $("browserRunMessage").hidden = !anything || !readiness.blocker;
+  $("browserRunMessage").textContent = readiness.blocker ? readiness.reason : "";
 }
 
 const results = createResultList({
   element: $("resultList"),
   onView: (_stage, item) => {
     if (item.kind === "overlay") {
-      showOverlay(true);
       centreOnSheet();
+      return;
+    }
+    if (item.kind === "grid") {
+      if (result.file !== item.file) void enqueue(() => openRunGrid(item.file));
+      else showSheet();
       return;
     }
     const command = renderCommand({ id: `${item.kind}Text`, command: item.text, label: item.description });
     info.open(item.description, [command.root], { wide: true });
   },
-  onVisibilityChange: (_stage, visible) => showOverlay(visible),
   onDownload: (_stage, item) => downloadFile(item.file),
 });
 
-// The Output rows: the exported command and sidecar, then the histology overlay.
+// The Output rows: the exported command, then the histology overlay and the MRI on histology.
 function renderResults() {
-  const rows = { ...(exported?.results ?? {}) };
+  const rows = { ...(browserRun?.results ?? {}), ...(exported?.results ?? {}) };
   if (result.overlay) {
-    rows.overlay = { description: `Histology in MRI space · ${result.overlay.file.name}`, file: result.overlay.file, kind: "overlay", visible: result.overlay.visible, viewable: true };
+    rows.overlay = { description: `Histology in MRI space · ${result.overlay.file.name}`, file: result.overlay.file, kind: "overlay", viewable: true };
+  }
+  if (mohExport) {
+    rows["mri-on-histo"] = { description: `MRI on histology, full resolution · ${mohExport.file.name}`, file: mohExport.file, kind: "mri-on-histo", viewable: false };
   }
   results.render(rows);
 }
@@ -874,22 +939,20 @@ function exportRun() {
   const run = buildRun(formState());
   const script = `#!/usr/bin/env bash\n# Written by ${APP.title} ${APP.version}. Run where histo2mri is installed, next to the input files.\nset -euo pipefail\n${run.command}\n`;
   const commandFile = new File([script], "histo2mri_register.sh", { type: "text/x-shellscript" });
-  const sidecarFile = new File([run.sidecarText], run.sidecarName, { type: "application/json" });
   exported = {
     run,
     results: {
       command: { description: "histo2mri register command", file: commandFile, text: run.command, kind: "command", viewable: true },
-      sidecar: { description: `BIDS sidecar · ${run.sidecarName}`, file: sidecarFile, text: run.sidecarText.trim(), kind: "sidecar", viewable: true },
     },
   };
   renderResults();
   $("outputSection").open = true;
-  progress.end("Command and sidecar ready");
-  status(`Command and sidecar ready · mirrored: ${run.mirrored ? "yes" : "no"}`);
+  progress.end("Command ready");
+  status(`Command ready · mirrored: ${run.mirrored ? "yes" : "no"}`);
   log.log(run.command, "info");
   return {
-    artifacts: [{ role: "command", file: commandFile }, { role: "sidecar", file: sidecarFile }],
-    provenance: { app: APP.id, version: APP.version, argv: run.argv, sidecar: run.sidecar, registration: "not run; the command runs histo2mri outside the browser" },
+    artifacts: [{ role: "command", file: commandFile }],
+    provenance: { app: APP.id, version: APP.version, argv: run.argv, registration: "not run; the command runs histo2mri outside the browser" },
   };
 }
 
@@ -901,10 +964,150 @@ $("runButton").addEventListener("click", () => {
     status(error.message, true);
   }
 });
+$("browserRunButton").addEventListener("click", () => {
+  if (busy || pendingLoads) return;
+  void enqueue(runInBrowser);
+});
 $("cancelButton").addEventListener("click", () => {
   exampleControl.cancel();
   current?.abort();
 });
+
+// --- Run in browser: histo2mri v0.1.1 in WebAssembly, off the page's thread. One worker per
+// run (src/registration-worker.js) holds the engine and starts the shortlist workers; the footer
+// × terminates it, which ends them all and frees the engine's memory, and the form is as before.
+function registerOffThread(message, { signal, onProgress }) {
+  return new Promise((resolve, reject) => {
+    const thread = new Worker(new URL("./registration-worker.js", import.meta.url), { type: "module" });
+    registration = thread;
+    function settle(then) {
+      signal.removeEventListener("abort", abort);
+      thread.terminate();
+      if (registration === thread) registration = null;
+      then();
+    }
+    function abort() {
+      settle(() => reject(signal.reason instanceof Error ? signal.reason : new DOMException("Registration cancelled", "AbortError")));
+    }
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    thread.onmessage = ({ data }) => {
+      if (data.type === "progress") onProgress(data.event);
+      else if (data.type === "done") settle(() => resolve(data));
+      else if (data.type === "error") settle(() => reject(new Error(data.message)));
+    };
+    thread.onerror = (event) => {
+      event.preventDefault();
+      settle(() => reject(new Error(event.message || "The registration stopped (out of memory?).")));
+    };
+    thread.postMessage(message);
+  });
+}
+
+const hex = (buffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const mib = (bytes) => `${Math.round(bytes / 2 ** 20)} MiB`;
+
+// What the run log records of the inputs: names, sizes and image dimensions, never the data.
+function inputSummary() {
+  const sized = (entry, extra = {}) => (entry ? { name: entry.file.name, bytes: entry.file.size, ...extra } : null);
+  return {
+    histology: sized(state.histology, { width: state.histology?.info.width, height: state.histology?.info.height }),
+    tissueMask: sized(state.tissueMask, { width: state.tissueMask?.size[0], height: state.tissueMask?.size[1] }),
+    mri: sized(state.mri, { dims: state.mri ? Array.from(state.mri.dims) : null }),
+    brainMask: sized(state.brainMask),
+  };
+}
+
+async function runInBrowser() {
+  const readiness = browserReadiness();
+  if (!readiness.ready) {
+    status(readiness.reason, true);
+    return;
+  }
+  const form = formState();
+  const settings = engineSettings(form);
+  const files = { histology: state.histology.file, mri: state.mri.file, brainMask: state.brainMask.file };
+  if (!settings.cleanslide) files.tissueMask = state.tissueMask.file;
+  // With --cleanslide the engine records the raw slide's crop itself.
+  const exportMeta = exportMetaFor(files.histology.name, files.mri.name, null);
+  const { labels, ...meta } = exportMeta;
+  const workers = browserWorkerCount(navigator.hardwareConcurrency);
+  const names = outputNames(meta.sectionId);
+  const workingUm = settings.cleanslide ? cleanslideWorkingUm(settings.pixelSizeUm[0], settings.cleanslide.maxWorkingUm) : null;
+  log.log(`Run in browser: ${files.histology.name} on ${files.mri.name}${workingUm ? `, cleanslide at ${Number(workingUm.toFixed(2))} µm (threshold ${settings.cleanslide.backgroundThreshold})` : ""}, rotation ${settings.mounting.rotationDeg}°, flip "${settings.mounting.flip}", ${workers} shortlist worker(s), labels as ${labels}`, "info");
+  let seconds = 0;
+  try {
+    await perform(`Registering ${files.histology.name} in the browser…`, async (signal) => {
+      const done = await registerOffThread({ type: "run", ...files, settings, exportMeta: meta, workers }, {
+        signal,
+        onProgress: (event) => {
+          const shown = progressOf(event, { workingUm });
+          if (shown) progress.setProgress(shown.fraction, shown.text);
+          if (event.type === "stage" && event.state === "done") {
+            log.log(stageLine(event.stage, event.seconds), "info");
+            if (event.stage === "cleanslide" && event.info) log.log(cleanslideLine(event.info), "info");
+          }
+        },
+      });
+      const { summary, version } = done;
+      seconds = summary.timings.total;
+      const gridFile = new File([done.grid], names.grid, { type: "application/octet-stream" });
+      const memory = performance.memory ? { pageJsHeapUsedBytes: performance.memory.usedJSHeapSize } : {};
+      const record = runLog({
+        app: { id: APP.id, title: APP.title, version: APP.version },
+        engine: version,
+        form,
+        exportMeta,
+        out: { ...summary, transformGrid: done.grid },
+        gridName: names.grid,
+        gridSha256: hex(await crypto.subtle.digest("SHA-256", done.grid)),
+        workers,
+        environment: { userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency ?? null, crossOriginIsolated: globalThis.crossOriginIsolated ?? false },
+        memory,
+        inputs: inputSummary(),
+      });
+      const logText = `${JSON.stringify(record, null, 2)}\n`;
+      const logFile = new File([logText], names.log, { type: "application/json" });
+      const { results: r, timingsSeconds: t } = record;
+      log.log(`Scale ${r.scale.chosen.toFixed(3)} (score ${r.scale.score.toFixed(4)}), patch ${r.patchConfig.patch} px, strides ${r.patchConfig.histologyStride}/${r.patchConfig.mriStride}, z centre ${r.zCenter}, ${r.matches.clean} clean matches, plane tilt ${r.plane.tiltDeg.toFixed(2)}°, folding ${(r.refinement.foldingPct ?? 0).toFixed(3)} %`, "info");
+      log.log(`Times: ${t.cleanslide !== undefined ? `cleanslide ${t.cleanslide.toFixed(1)} s, ` : ""}1A ${t["1A"].toFixed(1)} s, 1B ${t["1B"].toFixed(1)} s, 1C ${t["1C"].toFixed(2)} s, 1D ${t["1D"].toFixed(1)} s, export ${t.export.toFixed(2)} s, total ${t.total.toFixed(1)} s; ${workers} worker(s); WebAssembly memory ${mib(summary.memory.mainWasmBytes)} + ${mib(summary.memory.workerWasmBytesMax)} per worker`, "info");
+      browserRun = {
+        results: {
+          grid: { description: `Transform grid · ${names.grid}`, file: gridFile, kind: "grid", viewable: true },
+          log: { description: `Run log · ${names.log}`, file: logFile, text: logText.trim(), kind: "log", viewable: true },
+        },
+      };
+      await openResult(gridFile, signal);
+      renderResults();
+      $("outputSection").open = true;
+    });
+    progress.end(`Registered in ${seconds.toFixed(1)} s`);
+    if (result.match && !result.match.ok) status(result.match.reason, true);
+    else status(`Registered in the browser in ${seconds.toFixed(1)} s · ${names.grid} loaded`);
+  } catch (error) {
+    progress.end(null, { success: false });
+    if (error?.name === "AbortError") status("Registration cancelled");
+    else status(`Registration failed: ${error?.message || error}`, true);
+  }
+}
+
+// A run's grid chosen again from Output after another result replaced it.
+async function openRunGrid(file) {
+  try {
+    await perform(`Loading ${file.name}…`, (signal) => openResult(file, signal));
+    progress.end(`${file.name} loaded`);
+    status(`${file.name} loaded`);
+  } catch (error) {
+    loadFailed(error);
+  }
+}
+
+function showSheet() {
+  $("panelView").value = "sheet";
+  updateSheetControls();
+  if (matchedSheet()) centreOnSheet();
+  changed();
+}
 
 // --- Drawing: the MRI slice and the mounted section, letterboxed with edge labels.
 function token(name) {
@@ -973,6 +1176,7 @@ function sliceImage(slice, [low, high]) {
 }
 
 function drawMri() {
+  if (mohView()) return;
   if (sheetView()) {
     drawSheet();
     return;
@@ -1044,8 +1248,8 @@ function cleaningFor(section) {
 
 const CLEAN_LABELS = { rgb: "cleaned RGB", grey: "inverted grey" };
 function drawHistology() {
-  // In the sheet view drawMri paints both panels.
-  if (sheetView()) return;
+  // In the sheet view drawMri paints both panels; the MRI on histology view hides both.
+  if (sheetView() || mohView()) return;
   $("histologyPreview").setAttribute("aria-label", "Histology after rotation and flip");
   const { context, width, height, ratio } = prepareCanvas($("histologyPreview"));
   const section = state.histology?.info;
@@ -1180,11 +1384,10 @@ function syncCrosshair() {
 }
 
 // --- Registration result: the transform grid, its 2D sheet, and the histology in the 3D panel.
-const RESULT_CONTROLS = ["panelView", "sheetMode", "sheetWeight", "checkerTile", "mriOpacity", "overlayColour"];
+const RESULT_CONTROLS = ["panelView", "sheetMode", "sheetWeight", "checkerTile", "mriOpacity", "overlayColour", "mohMode", "mohOpacity", "mohChecker", "mohWindowMin", "mohWindowMax", "mohReset"];
 // The 2D sheet opens on the checkerboard, as histo2mri's own QC does.
 const DEFAULT_SHEET_MODE = "checkerboard";
 const SHEET_LABELS = { blend: "Blend", checkerboard: "Checkerboard", mri: "MRI" };
-let overlayVisible = true;
 
 // The transform grid is unpacked and the sheet rasterised in a worker; each request is answered once.
 let worker = null;
@@ -1222,6 +1425,15 @@ function checkerTile() {
 
 function sheetView() {
   return Boolean(result.grid) && $("panelView").value === "sheet";
+}
+
+// "Histology on MRI" (the registered sheet) or "MRI on histology": the views of a loaded result.
+function resultView() {
+  return Boolean(result.grid) && ["sheet", "mri-on-histo"].includes($("panelView").value);
+}
+
+function mohView() {
+  return Boolean(result.grid) && $("panelView").value === "mri-on-histo";
 }
 
 const shortName = (name, max = 48) => (name.length > max ? `${name.slice(0, max - 1)}…` : name);
@@ -1282,22 +1494,14 @@ function resultColours() {
   return result.grey.colours;
 }
 
-// Stain colour needs the run's slide in colour: the RGB histology, or the section when it is
-// the colour slide (the raw one is recognised by its size and placed with crop_origin_xy).
+// Stain colour needs the run's slide in colour: the histology section itself, when it is the colour
+// slide (the raw one is recognised by its size and placed with crop_origin_xy).
 const colourImages = new WeakMap();
 async function updateStain({ redraw = true } = {}) {
   const before = result.stain;
   result.stain = null;
   if (result.grid) {
     const sources = [];
-    if (state.rgb && !$("cleanslide").checked) {
-      try {
-        state.rgb.info ??= await readHistologyOffThread(state.rgb.file);
-        sources.push({ name: state.rgb.file.name, info: state.rgb.info });
-      } catch (error) {
-        log.log(`${state.rgb.file.name}: ${error.message}`, "warning");
-      }
-    }
     if (state.histology?.info.preview) sources.push({ name: state.histology.file.name, info: state.histology.info });
     for (const { name, info } of sources) {
       if (!info?.preview) continue;
@@ -1327,7 +1531,7 @@ function updateColourOptions() {
   if (!result.stain && select.value === "stain") select.value = "grey";
   else if (result.stain && !colourChosen) select.value = "stain";
   $("colourHint").hidden = !result.grid;
-  $("colourHint").textContent = result.stain ? `Stain from ${shortName(result.stain.name)}` : "Load the run's colour slide for stain colour.";
+  $("colourHint").textContent = result.stain ? `Stain from ${shortName(result.stain.name)}` : "Load the run's colour slide as the histology section for stain colour.";
 }
 
 function updateResultMessage() {
@@ -1345,7 +1549,11 @@ function updateResultMessage() {
 }
 
 function updateSheetControls() {
-  $("sheetWeight").closest(".nd-field").hidden = $("sheetMode").value !== "blend";
+  const moh = mohView();
+  $("sheetModeField").hidden = moh;
+  $("checkerTileField").hidden = moh;
+  $("sheetWeightField").hidden = moh || $("sheetMode").value !== "blend";
+  $("mohControls").hidden = !moh;
   $("sheetWeightValue").textContent = `${Math.round(Number($("sheetWeight").value) * 100)}%`;
   // The tile size sits under Sheet view and is enabled with the 2D checkerboard only.
   $("checkerTile").disabled = busy || $("sheetMode").value !== "checkerboard";
@@ -1362,20 +1570,19 @@ function drawSheet() {
   $("histologyPanelTitle").textContent = "Histology on the sheet";
   $("mriSlice").setAttribute("aria-label", `Registered sheet, ${SHEET_LABELS[mode]}`);
   $("histologyPreview").setAttribute("aria-label", "Histology on the registered sheet");
-  paintSheet($("mriSlice"), composeSheet(result.grid, { colours, mri: result.mriGrey, mode, weight: Number($("sheetWeight").value), tile: checkerTile() }));
-  paintSheet($("histologyPreview"), composeSheet(result.grid, { colours, mri: result.mriGrey, mode: "histology" }));
+  paintSheet($("mriSlice"), { colours, mri: result.mriGrey, mode, weight: Number($("sheetWeight").value), tile: checkerTile() });
+  paintSheet($("histologyPreview"), { colours, mri: result.mriGrey, mode: "histology" });
 }
 
-function paintSheet(canvas, rgba) {
+// The sheet is resampled at the canvas's own pixels (renderSheet): smooth tissue edges and
+// histology, hard checkerboard tiles. composeSheet's per-pixel picture is not scaled up.
+function paintSheet(canvas, options) {
   const { width: columns, height: rows } = result.grid;
   const { context, width, height, ratio } = prepareCanvas(canvas);
-  const image = document.createElement("canvas");
-  image.width = columns;
-  image.height = rows;
-  image.getContext("2d").putImageData(new ImageData(rgba, columns, rows), 0, 0);
   const box = fit(width, height, columns, rows, 8 * ratio);
-  context.imageSmoothingEnabled = false;
-  context.drawImage(image, box.x, box.y, box.w, box.h);
+  const w = Math.max(1, Math.round(box.w));
+  const h = Math.max(1, Math.round(box.h));
+  context.putImageData(new ImageData(renderSheet(result.grid, options, w, h), w, h), Math.round(box.x), Math.round(box.y));
 }
 
 $("panelView").addEventListener("change", () => {
@@ -1384,6 +1591,274 @@ $("panelView").addEventListener("change", () => {
   else updateGeometry();
   changed();
 });
+
+// --- MRI on histology: the run's MRI pulled back onto the full-resolution slide
+// (src/mri-on-histo-view.js), one large panel beside the 3D MRI panel. It opens when the grid,
+// its matched MRI and the run's slide are loaded, and is rebuilt only when one of them changes.
+
+function mohPanelView() {
+  moh.view ??= createMriOnHistoView({
+    canvas: $("mohCanvas"),
+    overlay: $("mohOverlay"),
+    panel: $("mohPanel"),
+    token,
+    workers: MOH_WORKERS,
+    onPick: pickOnSlide,
+  });
+  return moh.view;
+}
+
+function mohPixelUm() {
+  const values = parsePixelSize($("pixelSize").value).values;
+  return values?.length ? values[0] : null;
+}
+
+function setMohProblem(text) {
+  moh.problem = text;
+  $("mohHint").hidden = !text;
+  $("mohHint").textContent = text;
+  $("mohPanelTitle").textContent = text ? `MRI on histology · ${text}` : `MRI on histology · ${MOH_MODES[$("mohMode").value]}`;
+}
+
+function closeMoh() {
+  moh.view?.close();
+  Object.assign(moh, { key: null, mapper: null, volume: null, range: null, window: null, pickedWorld: null });
+  updateMohDownload();
+}
+
+// Layout and panel contents for the current view; called after every change.
+function syncMohView() {
+  const active = mohView();
+  $("panelGrid").dataset.layout = active ? "mri-on-histo" : "";
+  $("mriPanel").hidden = active;
+  $("histologyPanel").hidden = active;
+  $("mohPanel").hidden = !active;
+  if (!active) {
+    if (moh.key) closeMoh();
+    return;
+  }
+  const histology = state.histology?.info;
+  let problem = "";
+  if (!state.mri) problem = "load the run's MRI";
+  else if (!result.match) problem = "checking the MRI…";
+  else if (!result.match.ok) problem = "the loaded MRI is not the run's";
+  else if (!histology?.preview) problem = "load the run's slide (raw or cleaned)";
+  const layout = problem ? "" : JSON.stringify([result.match.geometry.axes, result.match.geometry.reversed, result.match.geometry.size]);
+  const key = problem ? null : [result.grid, state.mri, histology, layout];
+  if (problem) {
+    if (moh.key) closeMoh();
+    setMohProblem(problem);
+    return;
+  }
+  if (moh.key && moh.key.every((part, i) => part === key[i])) {
+    moh.view?.setPixelSize(mohPixelUm());
+    applyMohSettings();
+    return;
+  }
+  closeMoh();
+  moh.key = key;
+  void openMoh(key);
+}
+
+async function openMoh(key) {
+  const [grid, mri, histology] = key;
+  const { geometry } = result.match;
+  const started = performance.now();
+  try {
+    const slide = { width: histology.width, height: histology.height };
+    const frame = slideFrame(grid, slide);
+    const coverage = sheetCoverage(grid, frame);
+    if (coverage < 0.9) {
+      log.log(`${state.histology.file.name}: only ${(coverage * 100).toFixed(1)}% of the sheet falls on it, so it is not the run's slide`, "warning");
+      setMohProblem("the loaded slide is not the run's");
+      return;
+    }
+    const volume = mriVolumeFromNifti(mri.data, mri.dims, geometry, sheetBox(grid));
+    const mapper = createMriOnHisto(grid, volume, slide, { geometry, dims: mri.dims, affine: baseAffine() });
+    const range = volumeRange(volume);
+    const window = sheetWindow(mapper);
+    if (moh.key !== key) return;
+    Object.assign(moh, { mapper, volume, range, window });
+    setMohWindowControls(range, window);
+    // Checkerboard tiles of about a twelfth of the slide, in powers of two.
+    const longest = Math.max(frame.display.width, frame.display.height);
+    $("mohChecker").value = String(Math.min(14, Math.max(2, Math.round(Math.log2(longest / 12)))));
+    setMohProblem("");
+    const view = mohPanelView();
+    applyMohSettings();
+    log.log(`MRI on histology: ${frame.raw ? "raw slide, crop origin applied" : "slide as loaded"}, display ${frame.display.width}×${frame.display.height} px, ${mapper.triangles} sheet triangles, MRI box ${volume.box.map(([a, b]) => b - a + 1).join("×")}, ${MOH_WORKERS} workers, ${Math.round(performance.now() - started)} ms`, "info");
+    await view.open({
+      init: { type: "init", file: state.histology.file, preview: histology.preview, grid, slide, volume: { data: volume.data, size: volume.size, box: volume.box }, range },
+      display: frame.display,
+      pixelUm: mohPixelUm(),
+      range,
+      window,
+    });
+    if (moh.key !== key) return;
+    updateMohDownload();
+    // The crosshair starts where the 3D panel's is, when it lies on the sheet.
+    if (attached && viewer.volumes.length) followCrosshairOnSlide({ mm: Array.from(viewer.model.scene2mm(viewer.crosshairPos)) });
+  } catch (error) {
+    if (moh.key !== key) return;
+    setMohProblem("could not be drawn (see the log)");
+    log.log(`MRI on histology: ${error.message}`, "error");
+  }
+}
+
+function setMohWindowControls([lo, hi], [wlo, whi]) {
+  for (const id of ["mohWindowMin", "mohWindowMax"]) {
+    $(id).min = String(lo);
+    $(id).max = String(hi);
+    $(id).step = String((hi - lo) / 1000);
+  }
+  $("mohWindowMin").value = String(wlo);
+  $("mohWindowMax").value = String(whi);
+}
+
+const formatValue = (value) => (Math.abs(value) >= 100 ? value.toFixed(0) : Number(value.toPrecision(3)).toString());
+
+function applyMohSettings() {
+  const mode = $("mohMode").value;
+  $("mohOpacityField").hidden = mode !== "blend";
+  $("mohCheckerField").hidden = mode !== "checkerboard";
+  const opacity = Number($("mohOpacity").value);
+  $("mohOpacityValue").textContent = `${Math.round(opacity * 100)}%`;
+  const tile = 2 ** Number($("mohChecker").value);
+  const um = mohPixelUm();
+  $("mohCheckerValue").textContent = um ? `${tile} px · ${formatMicrometres(tile * um)}` : `${tile} px`;
+  const [lo, hi] = mohWindow();
+  $("mohWindowMinValue").textContent = formatValue(lo);
+  $("mohWindowMaxValue").textContent = formatValue(hi);
+  if (!moh.problem) $("mohPanelTitle").textContent = `MRI on histology · ${MOH_MODES[mode]}`;
+  const view = moh.view;
+  if (!view) return;
+  view.setMode(mode);
+  view.setOpacity(opacity);
+  view.setCheckerSize(tile);
+  if (moh.range) view.setWindow([lo, hi]);
+}
+
+// The MRI window the controls set, in MRI units; the download uses it as the panel draws it.
+function mohWindow() {
+  const lo = Number($("mohWindowMin").value);
+  let hi = Number($("mohWindowMax").value);
+  if (hi <= lo) hi = lo + Number($("mohWindowMax").step || 1e-6);
+  return [lo, hi];
+}
+
+function formatMicrometres(um) {
+  return um >= 1000 ? `${Number((um / 1000).toPrecision(3))} mm` : `${Number(um.toPrecision(3))} µm`;
+}
+
+for (const id of ["mohMode", "mohOpacity", "mohChecker", "mohWindowMin", "mohWindowMax"]) {
+  $(id).addEventListener(id === "mohMode" ? "change" : "input", applyMohSettings);
+}
+$("mohReset").addEventListener("click", () => moh.view?.resetView());
+$("mohDownload").addEventListener("click", () => {
+  if (busy || pendingLoads || !moh.mapper) return;
+  void enqueue(exportMohTiff);
+});
+
+function updateMohDownload() {
+  $("mohDownload").disabled = busy || !moh.mapper || !moh.volume || !moh.view?.active;
+}
+
+// Download full-res MRI (.tif): the MRI on every pixel of the loaded slide (raw or cleaned, as
+// loaded), under the panel's MRI window, as a striped Deflate TIFF written strip by strip in
+// workers. The footer × terminates them; nothing is kept from a cancelled export.
+async function exportMohTiff() {
+  if (busy || !moh.mapper || !moh.volume) return;
+  const { mapper, volume } = moh;
+  const { grid, frame } = mapper;
+  const { width, height } = frame.slide;
+  const mriWindow = mohWindow();
+  const values = parsePixelSize($("pixelSize").value).values;
+  const pixelSizeUm = values?.length ? [values[0], values[1] ?? values[0]] : null;
+  const slideName = state.histology?.file.name ?? "the loaded slide";
+  const name = mriOnHistoName(grid.sectionId || slideName);
+  const text = (fraction) => `Exporting full-res MRI on histology (${Math.floor(100 * fraction)}%)`;
+  const started = performance.now();
+  let out = null;
+  try {
+    await perform(text(0), async (signal) => {
+      progress.setProgress(0, text(0));
+      const pool = createStripPool({
+        count: EXPORT_WORKERS,
+        init: { grid, slide: frame.slide, volume: { data: volume.data, size: volume.size, box: volume.box }, window: mriWindow },
+      });
+      const stop = () => pool.dispose();
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        out = await exportMriOnHistoTiff({
+          width,
+          height,
+          pixelSizeUm,
+          description: exportDescription({ app: `${APP.title} ${APP.version}`, slideName, window: mriWindow, pixelSizeUm }),
+          software: `${APP.title} ${APP.version}`,
+          concurrency: pool.workers,
+          render: (strip, s) => pool.render(strip, s),
+          signal,
+          onProgress: ({ fraction }) => progress.setProgress(fraction, text(fraction)),
+        });
+      } finally {
+        signal.removeEventListener("abort", stop);
+        pool.dispose();
+      }
+    });
+  } catch (error) {
+    progress.end(null, { success: false });
+    if (error?.name === "AbortError") status("Export cancelled");
+    else status(`The MRI on histology export failed: ${error?.message || error}`, true);
+    return;
+  }
+  const seconds = (performance.now() - started) / 1000;
+  const file = new File([out.blob], name, { type: "image/tiff" });
+  mohExport = { file };
+  renderResults();
+  $("outputSection").open = true;
+  updateClearAll();
+  downloadFile(file);
+  const pixel = pixelSizeUm ? `${pixelSizeUm.map((um) => Number(um.toPrecision(6))).join(" × ")} µm pixels` : "no pixel size (no resolution tags)";
+  log.log(`MRI on histology export ${name}: ${width}×${height} px (the loaded slide's grid), ${pixel}, MRI window ${formatValue(mriWindow[0])}–${formatValue(mriWindow[1])}, ${out.strips} Deflate strips of ${out.rowsPerStrip} rows, ${(out.bytes / 2 ** 20).toFixed(1)} MiB (${((width * height) / 2 ** 20).toFixed(1)} MiB uncompressed), ${EXPORT_WORKERS} worker(s), ${seconds.toFixed(1)} s`, "info");
+  progress.end(`Exported ${name} in ${seconds.toFixed(1)} s`);
+  status(`${name} exported · ${width}×${height} px · ${(out.bytes / 2 ** 20).toFixed(1)} MiB`);
+}
+
+// A click on the slide moves the 3D panel's crosshair to the MRI point registered under it.
+function pickOnSlide({ u, v }) {
+  if (!moh.mapper) return;
+  const [x, y] = moh.mapper.displayToSlide(u, v);
+  const hit = moh.mapper.slidePixelToMriWorld(x, y);
+  const where = `Slide ${Math.round(x)}, ${Math.round(y)} px`;
+  if (!hit?.ijk) {
+    $("location").textContent = `${where} · off the registered sheet`;
+    return;
+  }
+  moh.pickedWorld = hit.world;
+  moh.pickedText = where;
+  if (attached && viewer.volumes.length) moveCrosshair(hit.ijk);
+  $("location").textContent = `${where} · MRI voxel ${hit.ijk.map((value) => value.toFixed(1)).join(", ")} · ${hit.world.map((value) => value.toFixed(1)).join(", ")} mm · ${formatValue(hit.value)}`;
+}
+
+// The 3D panel's crosshair, moved there, moves this one to the slide pixel whose sheet point lies
+// over it along the cutting axis. A pick's own echo is ignored.
+function followCrosshairOnSlide(location) {
+  const mm = location?.mm;
+  if (!moh.mapper || !moh.view?.active || !mm || mm.length < 3) return;
+  const world = Array.from(mm).slice(0, 3).map(Number);
+  if (moh.pickedWorld) {
+    const echo = Math.hypot(...world.map((value, i) => value - moh.pickedWorld[i])) < 0.5 * Math.max(...(result.grid.mriSpacing ?? [1]));
+    const text = moh.pickedText;
+    moh.pickedWorld = null;
+    if (echo) {
+      $("location").textContent += ` · ${text}`;
+      return;
+    }
+  }
+  const point = moh.mapper.mriWorldToSlidePixel(world);
+  moh.view.setCrosshair(point ? { u: point.u, v: point.v } : null, { reveal: true });
+  if (point) $("location").textContent += ` · slide ${Math.round(point.x)}, ${Math.round(point.y)} px (${point.distanceMm.toFixed(1)} mm from the sheet)`;
+}
 $("sheetMode").addEventListener("change", () => {
   updateSheetControls();
   drawMri();
@@ -1450,15 +1925,16 @@ async function buildOverlay() {
       name: "histo2mri histology overlay",
     });
     const file = new File([reply.nifti], name, { type: "application/octet-stream" });
-    await viewer.addVolume({ url: file, name, opacity: overlayVisible ? histologyOpacity : 0 });
+    await viewer.addVolume({ url: file, name, opacity: histologyOpacity });
     roles.overlay = viewer.volumes.at(-1) ?? null;
-    result.overlay = { file, centreVoxel: reply.centreVoxel, get visible() { return overlayVisible; } };
+    result.overlay = { file, centreVoxel: reply.centreVoxel };
     log.log(`Histology overlay ${name}: curved sheet, ${reply.voxels} voxels in a ${reply.size.join("×")} box from voxel ${reply.origin.join(",")}, slices ${reply.zRange.join("–")}, ${Math.round(performance.now() - started)} ms`, "info");
     if (!hadOverlay || newlyMatched) centreOnSheet();
     if (!hadOverlay) $("outputSection").open = true;
   } catch (error) {
     status(`The histology overlay was not drawn: ${error.message}`, true);
   } finally {
+    syncMohView();
     syncOpacitySlider();
     if (hadOverlay || result.overlay) renderResults();
   }
@@ -1478,13 +1954,6 @@ function centreOnSheet() {
   if (attached && viewer.volumes.length) moveCrosshair(centreVoxel);
 }
 
-function showOverlay(visible) {
-  overlayVisible = visible;
-  const index = volumeIndex(roles.overlay);
-  if (index >= 0) void viewer.setVolume(index, { opacity: visible ? histologyOpacity : 0 });
-  renderResults();
-}
-
 // --- Browser agents: the same inputs and fields, then the export.
 registerAppAutomation({
   app: APP.id,
@@ -1502,7 +1971,6 @@ registerAppAutomation({
       $("rotation").value = String(parameters.rotation);
       $("flip").value = parameters.flip === "" ? "none" : parameters.flip;
       $("pixelSize").value = parameters.pixelSizeUm.join(" ");
-      $("pixelConfirm").checked = true;
       pixelOrigin = "manual";
       $("cleanslide").checked = Boolean(parameters.cleanslide);
       $("threshold").value = parameters.backgroundThreshold ?? DEFAULT_BACKGROUND_THRESHOLD;
@@ -1517,9 +1985,11 @@ registerAppAutomation({
 });
 
 window.addEventListener("pagehide", () => {
+  moh.view?.dispose();
   exampleControl.destroy();
   current?.abort();
   worker?.terminate();
+  registration?.terminate();
 });
 changed();
 

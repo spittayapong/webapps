@@ -70,6 +70,9 @@ export function readTransformGrid(arrays) {
     xyz: plane(arrays, "xyz_norm_final", height, width, 3),
     xyHist: plane(arrays, "xy_hist_map", height, width, 2),
     valid,
+    // valid_surf as stored (histo2mri's valid_display): the MRI on histology inverts xy_hist_map
+    // over these pixels, as histo2mri.inverse does; `valid` below also drops pixels off the volume.
+    validSurf: Uint8Array.from(valid),
     histo: plane(arrays, "histo_on_surface", height, width),
     mri: plane(arrays, "mri_on_surface", height, width),
     mriSize: vector(arrays, "mri_size", 3),
@@ -183,7 +186,8 @@ function apply(matrix4, x, y) {
 /**
  * The stain colour of each sheet pixel, read from a downsampled copy of a slide: canvas →
  * xy_hist_map → A_common_to_hr → A_hr_to_tif (+ crop_origin_xy when the slide is the raw one,
- * recognised by source_shape_hw). `image` is the slide's full size and its preview.
+ * recognised by source_shape_hw). `image` is the slide's full size and its preview. The preview
+ * is read bilinearly between its pixel centres, clamped to its edge pixels.
  * @returns {{ colours: Uint8Array, coverage: number, frame: string }}
  */
 export function stainColours(grid, image) {
@@ -201,12 +205,23 @@ export function stainColours(grid, image) {
     const fx = tx + ox;
     const fy = ty + oy;
     if (!(fx > -0.5 && fy > -0.5 && fx < fullWidth - 0.5 && fy < fullHeight - 0.5)) continue;
-    const px = Math.min(preview.width - 1, Math.max(0, Math.round((fx + 0.5) * sx - 0.5)));
-    const py = Math.min(preview.height - 1, Math.max(0, Math.round((fy + 0.5) * sy - 0.5)));
-    const source = 4 * (py * preview.width + px);
-    colours[3 * i] = preview.data[source];
-    colours[3 * i + 1] = preview.data[source + 1];
-    colours[3 * i + 2] = preview.data[source + 2];
+    const px = Math.min(preview.width - 1, Math.max(0, (fx + 0.5) * sx - 0.5));
+    const py = Math.min(preview.height - 1, Math.max(0, (fy + 0.5) * sy - 0.5));
+    const x0 = Math.floor(px);
+    const y0 = Math.floor(py);
+    const x1 = Math.min(preview.width - 1, x0 + 1);
+    const y1 = Math.min(preview.height - 1, y0 + 1);
+    const u = px - x0;
+    const v = py - y0;
+    const a = 4 * (y0 * preview.width + x0);
+    const b = 4 * (y0 * preview.width + x1);
+    const c = 4 * (y1 * preview.width + x0);
+    const d = 4 * (y1 * preview.width + x1);
+    for (let k = 0; k < 3; k++) {
+      const top = preview.data[a + k] + u * (preview.data[b + k] - preview.data[a + k]);
+      const bottom = preview.data[c + k] + u * (preview.data[d + k] - preview.data[c + k]);
+      colours[3 * i + k] = Math.round(top + v * (bottom - top));
+    }
     inside++;
   }
   return { colours, coverage: inside / grid.validCount, frame: raw ? "raw slide + crop origin" : "slide as loaded" };
@@ -247,6 +262,102 @@ export function composeSheet(grid, { colours, mri, mode = "blend", weight = 0.5,
       out[4 * i + 1] = rgb[1];
       out[4 * i + 2] = rgb[2];
       out[4 * i + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * composeSheet's picture resampled for display at outWidth × outHeight pixels; composeSheet stays
+ * the per-pixel picture. Sheet pixel (r, c) covers [c, c + 1) × [r, r + 1), and each output pixel
+ * reads the sheet at its centre:
+ * - histology and MRI are bilinear between sheet-pixel centres, weighted by valid_surf, so no
+ *   off-tissue black bleeds into the tissue;
+ * - the tissue edge is the 0.5 level of the bilinear valid_surf, which lies on the pixel boundary
+ *   along straight runs (corners are cut, notches filled), with coverage ramped over one output
+ *   pixel and composited over black, as off the tissue in composeSheet;
+ * - checkerboard tiles take histologyTile at the continuous position, so tile edges stay hard.
+ * @param {ReturnType<typeof readTransformGrid>} grid
+ * @param {{ colours: Uint8Array, mri: Uint8Array, mode?: string, weight?: number, tile?: number }} options as composeSheet
+ * @param {number} outWidth
+ * @param {number} outHeight
+ * @returns {Uint8ClampedArray} RGBA, opaque
+ */
+export function renderSheet(grid, { colours, mri, mode = "blend", weight = 0.5, tile = CHECKER_TILE }, outWidth, outHeight) {
+  const { width, height, valid } = grid;
+  const W = Math.max(1, Math.round(outWidth));
+  const H = Math.max(1, Math.round(outHeight));
+  const out = new Uint8ClampedArray(W * H * 4);
+  const size = Math.max(1, Math.round(tile) || CHECKER_TILE);
+  const scaleX = W / width;
+  const scaleY = H / height;
+  // Per output column and row: the sheet position, the sheet pixel left of / above it, the fraction.
+  const axis = (count, scale) => {
+    const pos = new Float64Array(count);
+    const first = new Int32Array(count);
+    const frac = new Float64Array(count);
+    for (let n = 0; n < count; n++) {
+      pos[n] = (n + 0.5) / scale;
+      first[n] = Math.floor(pos[n] - 0.5);
+      frac[n] = pos[n] - 0.5 - first[n];
+    }
+    return { pos, first, frac };
+  };
+  const cols = axis(W, scaleX);
+  const rows = axis(H, scaleY);
+  const at = (r, c) => (r >= 0 && c >= 0 && r < height && c < width && valid[r * width + c] ? r * width + c : -1);
+  const corner = new Int32Array(4);
+  const share = new Float64Array(4);
+  for (let Y = 0; Y < H; Y++) {
+    const r0 = rows.first[Y];
+    const fy = rows.frac[Y];
+    for (let X = 0; X < W; X++) {
+      const c0 = cols.first[X];
+      const fx = cols.frac[X];
+      const o = 4 * (Y * W + X);
+      out[o + 3] = 255;
+      corner[0] = at(r0, c0);
+      corner[1] = at(r0, c0 + 1);
+      corner[2] = at(r0 + 1, c0);
+      corner[3] = at(r0 + 1, c0 + 1);
+      share[0] = (1 - fx) * (1 - fy);
+      share[1] = fx * (1 - fy);
+      share[2] = (1 - fx) * fy;
+      share[3] = fx * fy;
+      const a = corner[0] >= 0 ? 1 : 0;
+      const b = corner[1] >= 0 ? 1 : 0;
+      const c = corner[2] >= 0 ? 1 : 0;
+      const d = corner[3] >= 0 ? 1 : 0;
+      const level = share[0] * a + share[1] * b + share[2] * c + share[3] * d;
+      if (level <= 0) continue;
+      // Coverage: the signed distance to the 0.5 level, in output pixels, plus a half.
+      const gx = ((1 - fy) * (b - a) + fy * (d - c)) / scaleX;
+      const gy = ((1 - fx) * (c - a) + fx * (d - b)) / scaleY;
+      const slope = Math.hypot(gx, gy);
+      const alpha = slope > 1e-12 ? Math.min(1, Math.max(0, 0.5 + (level - 0.5) / slope)) : level >= 0.5 ? 1 : 0;
+      if (alpha <= 0) continue;
+      let m = 0;
+      let h0 = 0;
+      let h1 = 0;
+      let h2 = 0;
+      for (let k = 0; k < 4; k++) {
+        const i = corner[k];
+        if (i < 0) continue;
+        const w = share[k] / level;
+        m += w * mri[i];
+        h0 += w * colours[3 * i];
+        h1 += w * colours[3 * i + 1];
+        h2 += w * colours[3 * i + 2];
+      }
+      if (mode === "mri" || (mode === "checkerboard" && !histologyTile(rows.pos[Y], cols.pos[X], size))) h0 = h1 = h2 = m;
+      else if (mode !== "histology" && mode !== "checkerboard") {
+        h0 = (1 - weight) * m + weight * h0;
+        h1 = (1 - weight) * m + weight * h1;
+        h2 = (1 - weight) * m + weight * h2;
+      }
+      out[o] = alpha * h0;
+      out[o + 1] = alpha * h1;
+      out[o + 2] = alpha * h2;
     }
   }
   return out;

@@ -158,29 +158,48 @@ test("mounting is never defaulted and the mirror indicator follows the flip", as
   await expect(page.locator("#rotation")).toHaveValue("180");
 });
 
-test("export stays disabled until every input, the pixel size and the mounting are set", async ({ page }) => {
+test("export and Run in browser stay disabled until every input, the pixel size and the mounting are set", async ({ page }) => {
   await open(page);
   await loadInputs(page);
   await expect(page.locator("#runButton")).toBeDisabled();
   await expect(page.locator("#exportMessage")).toBeVisible();
-  await mount(page);
-  await expect(page.locator("#pixelConfirm")).toBeChecked();
+  // A plain TIFF records no calibrated pixel size: the field stays empty, never guessed, and the
+  // message right above the run buttons asks for it.
+  await expect(page.locator("#pixelSize")).toHaveValue("");
+  await expect(page.locator("#pixelSource")).toHaveText("No calibrated pixel size in the file; enter it.");
+  await mount(page, { pixel: "" });
+  await expect(page.locator("#pixelSize")).toHaveValue("");
+  await expect(page.locator("#runButton")).toBeDisabled();
+  await expect(page.locator("#browserRunButton")).toBeDisabled();
+  await expect(page.locator("#exportMessage")).toHaveText("Enter the pixel size (µm) first: the slide records no calibrated size.");
+  const message = await page.locator("#exportMessage").boundingBox();
+  const button = await page.locator("#browserRunButton").boundingBox();
+  expect(message.y + message.height).toBeLessThanOrEqual(button.y);
+  // A typed size is used as it is: no separate confirmation.
+  await expect(page.locator("#pixelConfirm")).toHaveCount(0);
+  await page.locator("#pixelSize").fill("4");
   await expect(page.locator("#runButton")).toBeEnabled();
+  await expect(page.locator("#browserRunButton")).toBeEnabled();
+  await expect(page.locator("#exportMessage")).toBeHidden();
   await page.locator("#flip").selectOption("unset");
   await expect(page.locator("#runButton")).toBeDisabled();
   await page.locator("#flip").selectOption("none");
   await expect(page.locator("#runButton")).toBeEnabled();
-  await page.locator("#pixelConfirm").uncheck();
+  await page.locator("#pixelSize").fill("0");
   await expect(page.locator("#runButton")).toBeDisabled();
-  await expect(page.locator("#exportMessage")).toHaveText("Confirm the pixel size.");
+  await expect(page.locator("#browserRunButton")).toBeDisabled();
+  await expect(page.locator("#exportMessage")).toHaveText("The pixel size must be a positive number of µm.");
+  await page.locator("#pixelSize").fill("");
+  await expect(page.locator("#browserRunButton")).toBeDisabled();
+  await expect(page.locator("#exportMessage")).toHaveText("Enter the pixel size (µm) first: the slide records no calibrated size.");
 });
 
-test("the exported command and sidecar hold exactly what was set", async ({ page }) => {
+test("the exported command holds exactly what was set, and no sidecar is written", async ({ page }) => {
   await open(page);
   await loadInputs(page);
   await mount(page);
   await page.locator("#runButton").click();
-  await expect(page.locator("#statusText")).toHaveText("Command and sidecar ready · mirrored: yes");
+  await expect(page.locator("#statusText")).toHaveText("Command ready · mirrored: yes");
   await expect(page.locator("#outputSection")).toHaveAttribute("open", "");
   const command = await downloadText(page, "command");
   expect(command.name).toBe("histo2mri_register.sh");
@@ -197,9 +216,7 @@ test("the exported command and sidecar hold exactly what was set", async ({ page
     "  --flip x \\",
     "  --profile default",
   ].join("\n"));
-  const sidecar = await downloadText(page, "sidecar");
-  expect(sidecar.name).toBe("sub-01_sample-A_stain-HE_BF.json");
-  expect(JSON.parse(sidecar.text)).toEqual({ PixelSize: [4, 4], PixelSizeUnits: "um", SectionOrientation: "coronal", SectionRotation: 30, SectionFlip: "x" });
+  await expect(page.locator('#resultList .nd-volume-toggle[data-stage="sidecar"]')).toHaveCount(0);
   await page.locator('#resultList .nd-volume-toggle[data-stage="command"] .nd-view-btn').click();
   await expect(page.locator("#infoDialog .nd-command code")).toContainText("--flip x");
   await page.locator("#infoDialog").getByRole("button", { name: "Close" }).click();
@@ -208,7 +225,7 @@ test("the exported command and sidecar hold exactly what was set", async ({ page
   await expect(page.locator('#resultList .nd-volume-toggle[data-stage="command"]')).toHaveCount(0);
 });
 
-test("cleanslide hides the tissue mask, refuses anisotropic pixels and passes the threshold", async ({ page }) => {
+test("cleanslide keeps the tissue mask loadable, refuses anisotropic pixels and passes the threshold", async ({ page }) => {
   await open(page);
   await page.locator("#mriInput").setInputFiles(mri);
   await expect(page.locator("#mriInfo")).toContainText(mri.name, { timeout: 60000 });
@@ -219,17 +236,21 @@ test("cleanslide hides the tissue mask, refuses anisotropic pixels and passes th
   const canvas = page.locator("#histologyPreview");
   await expect(page.locator("#cleanViewField")).toBeHidden();
   await page.locator("#cleanslide").check();
-  await expect(page.locator("#tissueMaskDrop")).toBeHidden();
+  await expect(page.locator("#tissueMaskDrop")).toBeVisible();
+  await expect(page.locator("#cleanslideHint")).toHaveText("cleanslide will make the tissue mask if none is loaded.");
   await expect(page.locator("#thresholdField")).toBeVisible();
-  // The cleaning preview needs the pixel size; until then the raw slide is shown.
+  // The cleaning preview starts on the raw slide; the cleaned views are one choice away.
   await expect(page.locator("#cleanViewField")).toBeVisible();
-  await expect(page.locator("#cleanView")).toHaveValue("rgb");
+  await expect(page.locator("#cleanView")).toHaveValue("raw");
+  await expect(title).toHaveText("Histology as mounted · rotation, flip not set");
+  await page.locator("#cleanView").selectOption("rgb");
+  // The cleaning preview needs the pixel size; until then the raw slide is shown.
   await expect(title).toHaveText("Cleaning preview needs one pixel size · raw slide shown · rotation, flip not set");
   await mount(page, { pixel: "4 5", flip: "none" });
   await expect(page.locator("#exportMessage")).toContainText("square pixels");
   await expect(page.locator("#runButton")).toBeDisabled();
   await page.locator("#pixelSize").fill("4");
-  // Cleaned RGB by default, recomputed as the threshold changes, inverted grey on request.
+  // Cleaned RGB as chosen, recomputed as the threshold changes, inverted grey on request.
   await expect(title).toHaveText("Cleaning preview (approx.) · cleaned RGB");
   await expect(canvas).toHaveAttribute("data-clean-threshold", "240");
   await page.locator("#threshold").fill("120");
@@ -258,6 +279,45 @@ test("cleanslide hides the tissue mask, refuses anisotropic pixels and passes th
   expect(command.text).toContain("--flip '' \\\n  --cleanslide \\\n  --cleanslide-background-threshold auto");
 });
 
+test("a tissue mask loaded with --cleanslide on turns it off; removing it leaves both routes open", async ({ page }) => {
+  await open(page);
+  await page.locator("#mriInput").setInputFiles(mri);
+  await expect(page.locator("#mriInfo")).toContainText(mri.name, { timeout: 60000 });
+  await page.locator("#histologyInput").setInputFiles(section);
+  await expect(page.locator("#histologyInfo")).toContainText(section.name, { timeout: 60000 });
+  await page.locator("#brainMaskInput").setInputFiles(brainMask);
+  await mount(page);
+  await page.locator("#cleanslide").check();
+  await expect(page.locator("#tissueMaskDrop")).toBeVisible();
+  await expect(page.locator("#cleanslideHint")).toHaveText("cleanslide will make the tissue mask if none is loaded.");
+  // Loading a mask with --cleanslide on: the mask is used and --cleanslide is turned off.
+  await page.locator("#tissueMaskInput").setInputFiles(tissueMask);
+  await expect(page.locator("#tissueMaskInfo")).toContainText(tissueMask.name);
+  await expect(page.locator("#cleanslide")).not.toBeChecked();
+  await expect(page.locator("#statusText")).toHaveText(`${tissueMask.name} loaded · --cleanslide turned off, so this tissue mask is used`);
+  await expect(page.locator("#cleanslideHint")).toBeHidden();
+  await expect(page.locator("#clearTissueMask")).toBeVisible();
+  await expect(page.locator("#runButton")).toBeEnabled();
+  // Turning --cleanslide on over a loaded mask says the mask is ignored; the command leaves it out.
+  await page.locator("#cleanslide").check();
+  await expect(page.locator("#cleanslideHint")).toHaveText("--cleanslide ignores the loaded tissue mask and makes its own; remove the mask or turn --cleanslide off to use it.");
+  await expect(page.locator("#statusText")).toContainText(`--cleanslide makes its own tissue mask and ignores ${tissueMask.name}`);
+  await expect(page.locator("#tissueMaskInfo")).toBeVisible();
+  await page.locator("#runButton").click();
+  expect((await downloadText(page, "command")).text).not.toContain("--histo-mask");
+  // Removed with --cleanslide off: another mask or --cleanslide is needed.
+  await page.locator("#cleanslide").uncheck();
+  await page.locator("#clearTissueMask").click();
+  await expect(page.locator("#tissueMaskInfo")).toBeHidden();
+  await expect(page.locator("#clearTissueMask")).toBeHidden();
+  await expect(page.locator("#tissueMaskDrop")).toBeVisible();
+  await expect(page.locator("#statusText")).toHaveText("Tissue mask removed: load another, or turn on --cleanslide to make one");
+  await expect(page.locator("#exportMessage")).toContainText("Load the tissue mask");
+  await expect(page.locator("#runButton")).toBeDisabled();
+  await page.locator("#cleanslide").check();
+  await expect(page.locator("#runButton")).toBeEnabled();
+});
+
 test("the MRI and the histology have separate shared pickers after the example menu, and no swap", async ({ page }) => {
   await open(page);
   const mriInput = page.locator("#mriDrop input#mriInput");
@@ -275,9 +335,12 @@ test("the MRI and the histology have separate shared pickers after the example m
   await expect(page.locator("#clearBrainMask")).toBeHidden();
 });
 
-test("each image is followed by its mask: example, MRI, brain mask, histology, tissue mask, optional inputs", async ({ page }) => {
+test("each image is followed by its mask: example, MRI, brain mask, histology, tissue mask", async ({ page }) => {
   await open(page);
-  const ids = ["mriDrop", "brainMaskDrop", "histologyDrop", "tissueMaskDrop", "optionalInputs"];
+  await expect(page.locator("#optionalInputs, #rgbInput, #sidecarInput")).toHaveCount(0);
+  await expect(page.locator("#tissueMaskDrop")).toContainText("Tissue mask (optional, TIFF or PNG)");
+  await expect(page.locator("#runButton")).toHaveText("Export CLI");
+  const ids = ["mriDrop", "brainMaskDrop", "histologyDrop", "tissueMaskDrop"];
   // Document order, starting from the example menu.
   const order = await page.evaluate((ids) => {
     const nodes = [document.querySelector("select[data-neurodesk-example]"), ...ids.map((id) => document.getElementById(id))];
@@ -293,6 +356,9 @@ test("each image is followed by its mask: example, MRI, brain mask, histology, t
   expect(await next("mriDrop")).toBe("brainMaskGroup");
   expect(await next("brainMaskDrop")).toBe("histologyGroup");
   expect(await next("histologyDrop")).toBe("tissueMaskGroup");
+  // The section ends with Clear all, under the last field.
+  expect(await next("tissueMaskDrop")).toBe("clearAll");
+  expect(await page.evaluate(() => document.getElementById("clearAll").nextElementSibling)).toBe(null);
   // A loaded brain mask can be removed on its own.
   await page.locator("#brainMaskInput").setInputFiles(brainMask);
   await expect(page.locator("#brainMaskInfo")).toContainText(brainMask.name);
@@ -423,13 +489,14 @@ test("the browser-agent operation exports the command", async ({ page }) => {
     parameters: { orientation: "axial", rotation: -90, flip: "xy", pixelSizeUm: [0.5] },
   });
   expect(report?.state).toBe("succeeded");
-  expect(Object.keys(report.report.artifacts).sort()).toEqual(["command", "sidecar"]);
+  expect(Object.keys(report.report.artifacts).sort()).toEqual(["command"]);
   expect(report.report.provenance.argv).toContain("--orientation");
-  expect(report.report.provenance.sidecar.SectionFlip).toBe("xy");
+  expect(report.report.provenance.argv.slice(report.report.provenance.argv.indexOf("--flip"), report.report.provenance.argv.indexOf("--flip") + 2)).toEqual(["--flip", "xy"]);
+  expect(Object.hasOwn(report.report.provenance, "sidecar")).toBe(false);
 });
 
-// Small stand-ins for one example's files, at its URLs: an MRI and a brain mask on one grid, a
-// slide and the example's sidecar values. The page verifies every download against the SHA-256 and
+// Small stand-ins for one example's files, at its URLs: an MRI and a brain mask on one grid, and
+// a slide. The page verifies every download against the SHA-256 and
 // size examples.json pins, which the built bundle carries, so the bundle is served with the
 // stand-ins' checksums in their place. Nothing else in the page changes. Each example's stand-ins
 // differ, since the page's verified-download cache is keyed by checksum.
@@ -441,7 +508,6 @@ function exampleFixtures(example) {
     mri: () => syntheticNifti({ dims: FIXTURE_DIMS, spacing: [1, 1, 1], value: (i) => (i * 13 + threshold) % 101 }),
     "brain-mask": () => syntheticNifti({ dims: FIXTURE_DIMS, spacing: [1, 1, 1], value: (i) => ((i + threshold) % 3 ? 1 : 0) }),
     section: () => slide("section.tif", 40, 30, threshold).buffer,
-    sidecar: () => Buffer.from(JSON.stringify({ PixelSize: [4.0, 4.0], PixelSizeUnits: "um", SectionOrientation: "coronal", SectionRotation: 0, SectionFlip: "x", BodyPart: "BRAIN", BackgroundThreshold: threshold }, null, 2)),
   };
   return example.files.map((file) => ({ ...file, buffer: bytesFor[file.role]() }));
 }
@@ -477,7 +543,7 @@ test.describe("examples", () => {
   test.use({ serviceWorkers: "block" });
 
   for (const example of examples) {
-    test(`example ${example.id} loads the whole case and its sidecar, ready for --cleanslide`, async ({ page }) => {
+    test(`example ${example.id} loads the whole case and its settings, ready for --cleanslide`, async ({ page }) => {
       const served = await serveExampleFixtures(page);
       await open(page);
       expect(served.patched()).toBe(examples.flatMap((item) => item.files).length);
@@ -488,24 +554,31 @@ test.describe("examples", () => {
       await expect(page.locator("#brainMaskInfo")).toContainText(name("brain-mask"));
       await expect(page.locator("#clearBrainMask")).toBeVisible();
       await expect(page.locator("#histologyInfo")).toContainText(`${name("section")} · 40×30 · TIFF`);
-      await expect(page.locator("#sidecarInfo")).toContainText(name("sidecar"));
-      // The sidecar fills the mounting, the pixel size (still to be confirmed) and the threshold.
+      // The example fills the mounting, the pixel size (used as it is) and the threshold; nothing
+      // about a BIDS sidecar is shown.
+      await expect(page.locator("#sidecarInfo, #sidecarInput, #optionalInputs")).toHaveCount(0);
       await expect(page.locator("#orientation")).toHaveValue("coronal");
       await expect(page.locator("#rotation")).toHaveValue("0");
       await expect(page.locator("#flip")).toHaveValue("x");
       await expect(page.locator("#mirroredValue")).toHaveText("Yes");
       await expect(page.locator("#pixelSize")).toHaveValue("4");
-      await expect(page.locator("#pixelSource")).toContainText("BIDS sidecar");
-      await expect(page.locator("#pixelConfirm")).not.toBeChecked();
+      await expect(page.locator("#pixelSource")).toHaveText("From the example.");
+      await expect(page.locator("#pixelConfirm")).toHaveCount(0);
       // A raw slide without a tissue mask: cleanslide is on and the example's RANSAC size is 3.
       await expect(page.locator("#cleanslide")).toBeChecked();
       await expect(page.locator("#threshold")).toHaveValue(threshold);
       await expect(page.locator("#ransacSampleSize")).toHaveValue("3");
-      await expect(page.locator("#tissueMaskDrop")).toBeHidden();
-      await expect(page.locator("#cleanslideHint")).toBeVisible();
-      await expect(page.locator("#exportMessage")).toHaveText("Confirm the pixel size.");
-      await expect(page.locator("#runButton")).toBeDisabled();
-      await page.locator("#pixelConfirm").check();
+      await expect(page.locator("#tissueMaskDrop")).toBeVisible();
+      await expect(page.locator("#clearTissueMask")).toBeHidden();
+      await expect(page.locator("#cleanslideHint")).toHaveText("cleanslide will make the tissue mask if none is loaded.");
+      // The raw slide is shown first; the cleaned views stay one choice away.
+      await expect(page.locator("#cleanViewField")).toBeVisible();
+      await expect(page.locator("#cleanView")).toHaveValue("raw");
+      await expect(page.locator("#histologyPanelTitle")).toHaveText("Histology as mounted");
+      // Ready with no further click: Run in browser and the export are both enabled.
+      await expect(page.locator("#exportMessage")).toBeHidden();
+      await expect(page.locator("#browserRunMessage")).toBeHidden();
+      await expect(page.locator("#browserRunButton")).toBeEnabled();
       await expect(page.locator("#runButton")).toBeEnabled();
       await page.locator("#runButton").click();
       const command = await downloadText(page, "command");
@@ -524,9 +597,7 @@ test.describe("examples", () => {
         "  --profile default \\",
         "  --ransac-sample-size 3",
       ].join("\n"));
-      const sidecar = await downloadText(page, "sidecar");
-      expect(sidecar.name).toBe(name("sidecar"));
-      expect(JSON.parse(sidecar.text)).toEqual({ PixelSize: [4, 4], PixelSizeUnits: "um", SectionOrientation: "coronal", SectionRotation: 0, SectionFlip: "x", BodyPart: "BRAIN", BackgroundThreshold: Number(threshold) });
+      await expect(page.locator('#resultList .nd-volume-toggle[data-stage="sidecar"]')).toHaveCount(0);
     });
   }
 
@@ -536,16 +607,14 @@ test.describe("examples", () => {
     const [first, second] = examples;
     await serveExampleFixtures(page);
     await open(page);
-    // A case of your own with everything an example does not have: a tissue mask, an RGB slide,
-    // a result grid, a profile and a typed threshold.
+    // A case of your own with everything an example does not have: a tissue mask, a result grid,
+    // a profile and a typed threshold.
     await loadInputs(page);
     await mount(page);
-    await page.locator("#optionalInputs > summary").click();
-    await page.locator("#rgbInput").setInputFiles(slide("sub-01_rgb.tif"));
-    await expect(page.locator("#rgbInfo")).toContainText("sub-01_rgb.tif");
     await page.locator("#resultInput").setInputFiles(grid);
     await expect(page.locator("#resultInfo")).toContainText(grid.name, { timeout: 60000 });
     await page.locator("#cleanslide").check();
+    await page.locator("#cleanView").selectOption("grey");
     await page.locator("#threshold").fill("201");
     await page.locator("#advancedSettings > summary").click();
     await page.locator("#profile").selectOption("he-cblock");
@@ -560,19 +629,21 @@ test.describe("examples", () => {
       await expect(page.locator("#mriInfo")).toContainText(name("mri"));
       await expect(page.locator("#brainMaskInfo")).toContainText(name("brain-mask"));
       await expect(page.locator("#histologyInfo")).toContainText(name("section"));
-      await expect(page.locator("#sidecarInfo")).toHaveText(name("sidecar"));
       await expect(page.locator("#threshold")).toHaveValue(example.automation.parameters.backgroundThreshold);
       await expect(page.locator("#profile")).toHaveValue("default");
       await expect(page.locator("#ransacSampleSize")).toHaveValue("3");
       await expect(page.locator("#rotation")).toHaveValue("0");
       await expect(page.locator("#flip")).toHaveValue("x");
-      await expect(page.locator("#pixelConfirm")).not.toBeChecked();
-      // No result, no export, no RGB slide and no tissue mask from before.
+      await expect(page.locator("#pixelSize")).toHaveValue("4");
+      await expect(page.locator("#cleanslide")).toBeChecked();
+      await expect(page.locator("#cleanView")).toHaveValue("raw");
+      await expect(page.locator("#browserRunButton")).toBeEnabled();
+      // No result, no export and no tissue mask from before.
       await expect(page.locator("#resultInfo")).toBeHidden();
       await expect(page.locator("#resultControls")).toBeHidden();
       await expect(page.locator("#mriPanelTitle")).toHaveText("MRI coronal slice");
       await expect(page.locator("#resultList .nd-volume-toggle")).toHaveCount(0);
-      await expect(page.locator("#rgbInfo")).toBeHidden();
+      await expect(page.locator("#clearTissueMask")).toBeHidden();
       await page.locator("#cleanslide").uncheck();
       await expect(page.locator("#tissueMaskInfo")).toBeHidden();
       await expect(page.locator("#exportMessage")).toContainText("Load the tissue mask");
@@ -621,7 +692,7 @@ test.describe("examples", () => {
     await page.getByRole("combobox", { name: "Input", exact: true }).selectOption(second.id);
     await expect(page.locator("[data-neurodesk-examples]")).toHaveAttribute("data-example-state", "error", { timeout: 60000 });
     await expect(page.locator("#mriInfo")).toContainText(first.files[0].name);
-    await expect(page.locator("#sidecarInfo")).toHaveText(first.files[3].name);
+    await expect(page.locator("#histologyInfo")).toContainText(first.files[2].name);
   });
 
   test("cancelling an example download permits a retry", async ({ page }) => {
@@ -756,14 +827,27 @@ test.describe("registration result", () => {
     expect([0, 1, 2].map((i) => sheet.bytes.readInt16LE(42 + 2 * i))).toEqual([24, 28, 20]);
     expect(sheet.bytes.subarray(252, 344).equals(mriHeader.subarray(252, 344))).toBe(true);
     expect(sheet.bytes.length).toBe(352 + 4 * 24 * 28 * 20);
-    // The overlay is drawn: hiding it changes the 3D panel, showing it restores it.
+    // The overlay is always shown: its row has no show/hide checkbox, only View and Download, and
+    // NiiVue keeps it at the toolbar's opacity; View re-centres on the sheet and leaves it drawn.
+    await expect(row.locator(".nd-result-visibility")).toHaveCount(0);
+    await expect(row.locator('input[type="checkbox"]')).toHaveCount(0);
+    await expect(row.locator(".nd-view-btn")).toHaveCount(1);
+    await expect(row.locator(".nd-download-btn")).toHaveCount(1);
+    await row.locator(".nd-view-btn").click();
     await page.waitForTimeout(500);
     const shown = await page.locator("#gl1").screenshot();
-    await row.locator(".nd-result-visibility input").uncheck();
+    // The opacity slider is the only way to fade it: at 0% the 3D panel changes, back at 100% the
+    // overlay is drawn again.
+    const opacity = page.locator('[data-nd-control="overlayOpacity"]');
+    await opacity.fill("0");
+    await expect(page.locator('[data-nd-control="overlayOpacityValue"]')).toHaveText("0%");
     await page.waitForTimeout(500);
-    const hidden = await page.locator("#gl1").screenshot();
-    expect(shown.equals(hidden)).toBe(false);
-    await row.locator(".nd-result-visibility input").check();
+    const faded = await page.locator("#gl1").screenshot();
+    expect(shown.equals(faded)).toBe(false);
+    await opacity.fill("1");
+    await expect(page.locator('[data-nd-control="overlayOpacityValue"]')).toHaveText("100%");
+    await page.waitForTimeout(500);
+    expect((await page.locator("#gl1").screenshot()).equals(shown)).toBe(true);
     // The Slice slider stays live on the registered sheet: it steps the 3D panel through the run's
     // coronal cutting axis, opened on the sheet's centre slice, and names the slices it spans.
     const span = await gridSpan();
@@ -884,7 +968,7 @@ test.describe("registration result", () => {
     await expect(page.locator("#sheetWeight")).toBeHidden();
   });
 
-  test("a grid defaults to stain colour when its colour slide is loaded, and to greyscale without one", async ({ page }) => {
+  test("a grid defaults to stain colour when its colour histology slide is loaded, and to greyscale without one", async ({ page }) => {
     test.setTimeout(120000);
     await open(page);
     // Without a colour slide: greyscale, and stain colour is unavailable.
@@ -892,13 +976,13 @@ test.describe("registration result", () => {
     await expect(page.locator("#resultInfo")).toContainText(grid.name, { timeout: 60000 });
     await expect(page.locator("#overlayColour")).toHaveValue("grey");
     await expect(page.locator('#overlayColour option[value="stain"]')).toBeDisabled();
-    // The run's colour slide loaded afterwards switches it to stain colour.
-    await page.locator("#rgbInput").setInputFiles(colourSlide);
+    // The run's colour slide loaded afterwards as the histology section switches it to stain colour.
+    await page.locator("#histologyInput").setInputFiles(colourSlide);
     await expect(page.locator("#colourHint")).toContainText(`Stain from ${colourSlide.name}`, { timeout: 60000 });
     await expect(page.locator("#overlayColour")).toHaveValue("stain");
     // A greyscale chosen by hand is kept while the result stays.
     await page.locator("#overlayColour").selectOption("grey-inverted");
-    await page.locator("#rgbInput").setInputFiles(colourSlide);
+    await page.locator("#histologyInput").setInputFiles(colourSlide);
     await expect(page.locator("#colourHint")).toContainText(`Stain from ${colourSlide.name}`, { timeout: 60000 });
     await page.waitForTimeout(300);
     await expect(page.locator("#overlayColour")).toHaveValue("grey-inverted");
@@ -951,5 +1035,363 @@ test.describe("registration result", () => {
     await expect(row).not.toContainText("Checker");
     await page.locator("#sheetMode").selectOption("mri");
     await expect(page.locator("#checkerTile")).toBeDisabled();
+  });
+
+  test("MRI on histology: the slide with the run's MRI pulled back onto it, zoomed, windowed and linked", async ({ page }) => {
+    test.setTimeout(180000);
+    await open(page);
+    await page.locator("#resultInput").setInputFiles(grid);
+    await expect(page.locator("#resultInfo")).toContainText(grid.name, { timeout: 60000 });
+    // The two result views first, the mounting set-up last; the sheet view is the default.
+    await expect(page.locator("#panelView option")).toHaveText(["Histology on MRI", "MRI on histology", "Mounting set-up"]);
+    expect(await page.locator("#panelView option").evaluateAll((options) => options.map((o) => o.value))).toEqual(["sheet", "mri-on-histo", "mounting"]);
+    await expect(page.locator("#panelView")).toHaveValue("sheet");
+    await page.locator("#panelView").selectOption("mri-on-histo");
+    // One large panel beside the 3D MRI panel; the sheet's own controls step aside.
+    const panel = page.locator("#mohPanel");
+    await expect(panel).toBeVisible();
+    await expect(page.locator("#mriPanel")).toBeHidden();
+    await expect(page.locator("#histologyPanel")).toBeHidden();
+    await expect(page.locator("#panelGrid")).toHaveAttribute("data-layout", "mri-on-histo");
+    await expect(page.locator("#sheetMode")).toBeHidden();
+    await expect(page.locator("#checkerTile")).toBeHidden();
+    await expect(page.locator("#mohControls")).toBeVisible();
+    const [panelBox, volumeBox] = [await panel.boundingBox(), await page.locator("#gl1").boundingBox()];
+    expect(panelBox.width).toBeGreaterThan(1.5 * volumeBox.width);
+    await expect(page.locator("#mohHint")).toHaveText("load the run's MRI");
+    await page.locator("#mriInput").setInputFiles(runMri);
+    await expect(page.locator("#mohHint")).toHaveText("load the run's slide (raw or cleaned)", { timeout: 60000 });
+    await page.locator("#histologyInput").setInputFiles(colourSlide);
+    await page.locator("#pixelSize").fill("4");
+    await expect(page.locator("#mohHint")).toBeHidden({ timeout: 60000 });
+    const settled = () => page.waitForFunction(() => {
+      const data = document.getElementById("mohPanel").dataset;
+      return data.pending === "0" && data.missing === "0" && Number(data.drawn) > 0;
+    }, null, { timeout: 60000 });
+    await settled();
+    await expect(page.locator("#mohPanelTitle")).toHaveText("MRI on histology · Blend");
+    await expect(panel).toHaveAttribute("data-scale-bar", /µm|mm/);
+    await expect(page.locator("#technicalLog")).toContainText("MRI on histology: slide as loaded");
+    // Four overlays, all drawn from the same tiles: none is fetched again.
+    const tiles = await panel.getAttribute("data-tiles");
+    const shots = {};
+    for (const [mode, label] of Object.entries({ blend: "Blend", checkerboard: "Checkerboard", mri: "MRI only", histology: "Histology only" })) {
+      await page.locator("#mohMode").selectOption(mode);
+      await expect(page.locator("#mohPanelTitle")).toHaveText(`MRI on histology · ${label}`);
+      await expect(page.locator("#mohOpacityField")).toBeVisible({ visible: mode === "blend" });
+      await expect(page.locator("#mohCheckerField")).toBeVisible({ visible: mode === "checkerboard" });
+      await page.waitForTimeout(200);
+      shots[mode] = await page.locator("#mohCanvas").screenshot();
+    }
+    const modes = Object.keys(shots);
+    for (const a of modes) for (const b of modes) if (a < b) expect(shots[a].equals(shots[b]), `${a} vs ${b}`).toBe(false);
+    // The MRI window is applied on the GPU: the picture changes, the tiles stay.
+    await page.locator("#mohMode").selectOption("mri");
+    const windowed = await page.locator("#mohCanvas").screenshot();
+    const [lo, hi] = await page.evaluate(() => [Number(document.getElementById("mohWindowMin").value), Number(document.getElementById("mohWindowMax").value)]);
+    await page.locator("#mohWindowMax").evaluate((input, value) => {
+      input.value = String(value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, lo + 0.3 * (hi - lo));
+    await page.waitForTimeout(200);
+    expect((await page.locator("#mohCanvas").screenshot()).equals(windowed)).toBe(false);
+    await expect(panel).toHaveAttribute("data-tiles", tiles);
+    // The checkerboard tile size redraws the checkerboard only.
+    await page.locator("#mohMode").selectOption("checkerboard");
+    const board = await page.locator("#mohCanvas").screenshot();
+    await page.locator("#mohChecker").fill("2");
+    await expect(page.locator("#mohCheckerValue")).toHaveText("4 px · 16 µm");
+    await page.waitForTimeout(200);
+    expect((await page.locator("#mohCanvas").screenshot()).equals(board)).toBe(false);
+    await page.locator("#mohMode").selectOption("blend");
+    // Zoom about the pointer, pan by dragging, fit again with a double-click.
+    const canvas = await page.locator("#mohCanvas").boundingBox();
+    const fitScale = Number(await panel.getAttribute("data-scale"));
+    await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+    await page.mouse.wheel(0, -400);
+    await expect.poll(async () => Number(await panel.getAttribute("data-scale"))).toBeGreaterThan(1.5 * fitScale);
+    await settled();
+    const centre = await panel.getAttribute("data-center");
+    await page.mouse.down();
+    await page.mouse.move(canvas.x + canvas.width / 2 + 60, canvas.y + canvas.height / 2 + 40, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => panel.getAttribute("data-center")).not.toBe(centre);
+    await page.locator("#mohCanvas").dblclick({ position: { x: 10, y: 10 } });
+    await expect.poll(async () => Number(await panel.getAttribute("data-scale"))).toBeCloseTo(fitScale, 4);
+    // A click on the sheet moves the 3D crosshair to the MRI point under it.
+    await page.locator("#mohCanvas").click({ position: { x: canvas.width / 2, y: canvas.height / 2 } });
+    await expect(page.locator("#location")).toContainText(/Slide \d+, \d+ px/);
+    await expect(panel).toHaveAttribute("data-crosshair", /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/);
+    const picked = await panel.getAttribute("data-crosshair");
+    // The 3D crosshair moved elsewhere (the Slice slider) moves the slide's crosshair after it.
+    const slider = page.locator("#sliceIndex");
+    const value = Number(await slider.inputValue());
+    await slider.fill(String(value + 2));
+    await expect.poll(() => panel.getAttribute("data-crosshair")).not.toBe(picked);
+    // Back to the sheet view: the panel and its workers go, the 2D panels return.
+    const slideWorkers = () => page.workers().filter((worker) => /mri-on-histo-worker/.test(worker.url())).length;
+    expect(slideWorkers()).toBeGreaterThan(0);
+    await page.locator("#panelView").selectOption("sheet");
+    await expect(panel).toBeHidden();
+    await expect(page.locator("#mriPanel")).toBeVisible();
+    await expect(page.locator("#histologyPanel")).toBeVisible();
+    await expect(page.locator("#panelGrid")).not.toHaveAttribute("data-layout", "mri-on-histo");
+    await expect(page.locator("#mriPanelTitle")).toHaveText(/^Registered sheet · /);
+    await expect(page.locator("#mohControls")).toBeHidden();
+    await expect.poll(slideWorkers).toBe(0);
+    // And back again: it reopens; removing the result closes it.
+    await page.locator("#panelView").selectOption("mri-on-histo");
+    await settled();
+    await page.locator("#clearResult").click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator("#mriPanel")).toBeVisible();
+    await expect.poll(slideWorkers).toBe(0);
+  });
+
+  test("MRI on histology: Download full-res MRI (.tif) writes the slide's grid as a TIFF, listed in Output until Clear all", async ({ page }) => {
+    test.setTimeout(180000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await open(page);
+    await page.locator("#resultInput").setInputFiles(grid);
+    await expect(page.locator("#resultInfo")).toContainText(grid.name, { timeout: 60000 });
+    await page.locator("#panelView").selectOption("mri-on-histo");
+    const button = page.locator("#mohDownload");
+    // Beside Fit slide, and only usable once the view is drawn.
+    await expect(button).toHaveText("Download full-res MRI (.tif)");
+    await expect(button).toHaveClass(/nd-btn nd-btn-secondary nd-btn-sm/);
+    expect(await button.evaluate((element) => element.previousElementSibling?.id)).toBe("mohReset");
+    await expect(button).toBeDisabled();
+    await page.locator("#mriInput").setInputFiles(runMri);
+    await expect(page.locator("#mohHint")).toHaveText("load the run's slide (raw or cleaned)", { timeout: 60000 });
+    await expect(button).toBeDisabled();
+    await page.locator("#histologyInput").setInputFiles(colourSlide);
+    await page.locator("#pixelSize").fill("4");
+    await expect(page.locator("#mohHint")).toBeHidden({ timeout: 60000 });
+    await expect(button).toBeEnabled({ timeout: 60000 });
+    const download = page.waitForEvent("download");
+    await button.click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe("sub-01_sample-A_stain-HE_mri_on_histo.tif");
+    const bytes = readFileSync(await file.path());
+    // A little-endian classic TIFF on the colour slide's own 84 × 100 grid, 8-bit greyscale,
+    // Deflate, 4 µm as 2500 pixels per cm.
+    expect([...bytes.subarray(0, 4)]).toEqual([0x49, 0x49, 42, 0]);
+    const ifd = bytes.readUInt32LE(4);
+    const tags = new Map();
+    for (let k = 0; k < bytes.readUInt16LE(ifd); k++) {
+      const at = ifd + 2 + 12 * k;
+      const type = bytes.readUInt16LE(at + 2);
+      tags.set(bytes.readUInt16LE(at), type === 3 ? bytes.readUInt16LE(at + 8) : type === 5 ? bytes.readUInt32LE(bytes.readUInt32LE(at + 8)) / bytes.readUInt32LE(bytes.readUInt32LE(at + 8) + 4) : bytes.readUInt32LE(at + 8));
+    }
+    expect([tags.get(256), tags.get(257), tags.get(258), tags.get(259), tags.get(262), tags.get(277)]).toEqual([84, 100, 8, 8, 1, 1]);
+    expect([tags.get(282), tags.get(283), tags.get(296)]).toEqual([2500, 2500, 3]);
+    await expect(page.locator("#statusText")).toContainText("sub-01_sample-A_stain-HE_mri_on_histo.tif exported");
+    await expect(page.locator("#technicalLog")).toContainText("MRI on histology export sub-01_sample-A_stain-HE_mri_on_histo.tif: 84×100 px");
+    await expect(button).toBeEnabled();
+    // Its workers are gone once the file is written; the view's own stay.
+    await expect.poll(() => page.workers().filter((worker) => /mri-on-histo-export-worker/.test(worker.url())).length).toBe(0);
+    // The Output row downloads the same file again.
+    const row = page.locator('#resultList .nd-volume-toggle[data-stage="mri-on-histo"]');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("MRI on histology, full resolution");
+    const again = page.waitForEvent("download");
+    await row.locator(".nd-download-btn").click();
+    expect(readFileSync(await (await again).path()).equals(bytes)).toBe(true);
+    // Clear all removes it with the rest of the case.
+    await page.locator("#clearAll").click();
+    await expect(page.locator("#statusText")).toHaveText("Cleared");
+    await expect(page.locator("#resultList .nd-volume-toggle")).toHaveCount(0);
+    await expect(page.locator("#mohControls")).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
+  test("Clear all empties files, settings, result, viewers and Output in one click, from MRI on histology", async ({ page }) => {
+    test.setTimeout(180000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    await open(page);
+    const clearAll = page.locator("#clearAll");
+    await expect(clearAll).toHaveText("Clear all");
+    await expect(clearAll).toHaveClass(/nd-btn nd-btn-secondary nd-btn-sm/);
+    await expect(clearAll).toBeDisabled();
+    // A setting alone is something to clear.
+    await page.locator("#orientation").selectOption("coronal");
+    await expect(clearAll).toBeEnabled();
+    await page.locator("#orientation").selectOption("");
+    await expect(clearAll).toBeDisabled();
+    // A whole case: the run's MRI, slide and grid, both masks, mounting and run settings, then the
+    // MRI on histology view with its tile workers.
+    await page.locator("#resultInput").setInputFiles(grid);
+    await expect(page.locator("#resultInfo")).toContainText(grid.name, { timeout: 60000 });
+    await page.locator("#mriInput").setInputFiles(runMri);
+    await expect(page.locator("#mriInfo")).toContainText(runMri.name, { timeout: 60000 });
+    await page.locator("#histologyInput").setInputFiles(colourSlide);
+    await expect(page.locator("#histologyInfo")).toContainText(colourSlide.name, { timeout: 60000 });
+    await page.locator("#brainMaskInput").setInputFiles(brainMask);
+    await expect(page.locator("#brainMaskInfo")).toContainText(brainMask.name);
+    await page.locator("#tissueMaskInput").setInputFiles(tissueMask);
+    await expect(page.locator("#tissueMaskInfo")).toContainText(tissueMask.name);
+    await mount(page);
+    await page.locator("#cleanslide").check();
+    await page.locator("#threshold").fill("auto");
+    await page.locator("#advancedSettings summary").click();
+    await page.locator("#profile").selectOption("he-cblock");
+    await page.locator("#ransacSampleSize").fill("3");
+    await expect(page.locator("#resultList .nd-volume-toggle[data-stage=\"overlay\"]")).toHaveCount(1, { timeout: 60000 });
+    await page.locator("#panelView").selectOption("mri-on-histo");
+    await page.waitForFunction(() => {
+      const data = document.getElementById("mohPanel").dataset;
+      return data.pending === "0" && data.missing === "0" && Number(data.drawn) > 0;
+    }, null, { timeout: 60000 });
+    const slideWorkers = () => page.workers().filter((worker) => /mri-on-histo-worker/.test(worker.url())).length;
+    expect(slideWorkers()).toBeGreaterThan(0);
+    await expect(clearAll).toBeEnabled();
+
+    await clearAll.click();
+    await expect(page.locator("#statusText")).toHaveText("Cleared");
+    // Every input field and summary is empty again.
+    for (const id of ["mriInfo", "histologyInfo", "brainMaskInfo", "tissueMaskInfo", "resultInfo"]) await expect(page.locator(`#${id}`)).toBeHidden();
+    for (const id of ["clearMri", "clearHistology", "clearBrainMask", "clearTissueMask", "clearResult"]) await expect(page.locator(`#${id}`)).toBeHidden();
+    await expect(page.locator("#mriDrop")).toContainText("Drop the MRI (NIfTI)");
+    await expect(page.locator("#histologyDrop")).toContainText("Drop the histology section");
+    await expect(page.locator("#resultDrop")).toContainText("Drop the _transform_grid.npz");
+    // Mounting and run settings are back to their unset defaults.
+    await expect(page.locator("#orientation")).toHaveValue("");
+    await expect(page.locator("#rotation")).toHaveValue("");
+    await expect(page.locator("#flip")).toHaveValue("unset");
+    await expect(page.locator("#mirroredValue")).toHaveText("Not set");
+    await expect(page.locator("#pixelSize")).toHaveValue("");
+    await expect(page.locator("#cleanslide")).not.toBeChecked();
+    await expect(page.locator("#thresholdField")).toBeHidden();
+    await expect(page.locator("#threshold")).toHaveValue("240");
+    await expect(page.locator("#profile")).toHaveValue("default");
+    await expect(page.locator("#ransacSampleSize")).toHaveValue("5");
+    // The result, its views and workers, and the Output rows are gone; the empty state is back.
+    await expect(page.locator("#resultControls")).toBeHidden();
+    await expect(page.locator("#panelView")).toHaveValue("sheet");
+    await expect(page.locator("#mohPanel")).toBeHidden();
+    await expect(page.locator("#mriPanel")).toBeVisible();
+    await expect(page.locator("#histologyPanel")).toBeVisible();
+    await expect.poll(slideWorkers).toBe(0);
+    await expect(page.locator("#resultList .nd-volume-toggle")).toHaveCount(0);
+    await expect(page.locator("#emptyState")).toBeVisible();
+    await expect(page.locator("#sliceIndex")).toBeDisabled();
+    await expect(page.locator("#runButton")).toBeDisabled();
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await expect(page.locator("#exportMessage")).toBeHidden();
+    await expect(clearAll).toBeDisabled();
+    expect(errors).toEqual([]);
+    // The page still works: a new case loads without a reload.
+    await page.locator("#mriInput").setInputFiles(mri);
+    await expect(page.locator("#mriInfo")).toContainText(mri.name, { timeout: 60000 });
+    await expect(clearAll).toBeEnabled();
+  });
+});
+
+// Run in browser: the engine (@neurodesk/histo-mri-mapper, WebAssembly) in its own worker with
+// shortlist workers. The synthetic case is far too small to register, so the engine stops in
+// Step 1B with its own message: that proves the built module and both workers load from dist/.
+// Registering the NextBrain sections is a lab benchmark, not part of this suite.
+test.describe("run in browser", () => {
+  test("is enabled only for a case the engine takes, and says why otherwise", async ({ page }) => {
+    await open(page);
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await expect(page.locator("#browserRunButton")).toHaveClass(/nd-btn-primary/);
+    await expect(page.locator("#runButton")).toHaveClass(/nd-btn-secondary/);
+    await loadInputs(page);
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+    await mount(page, { rotation: "0" });
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+    // Pixel size and mounting stay required.
+    await page.locator("#pixelSize").fill("");
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await expect(page.locator("#exportMessage")).toContainText("Enter the pixel size (µm)");
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+    await page.locator("#pixelSize").fill("4");
+    await page.locator("#flip").selectOption("unset");
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await page.locator("#flip").selectOption("x");
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    // Any rotation, and a raw TIFF slide cleaned with cleanslide first, run here too.
+    await page.locator("#rotation").fill("90");
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+    await expect(page.locator("#runButton")).toBeEnabled();
+    await page.locator("#rotation").fill("0");
+    await page.locator("#cleanslide").check();
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+    await expect(page.locator("#runButton")).toBeEnabled();
+    await page.locator("#cleanslide").uncheck();
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#browserRunMessage")).toBeHidden();
+  });
+
+  test("loads the engine from the build, reports its outcome, and the footer × cancels and allows a re-run", async ({ page }) => {
+    // Records each registration worker the page starts and whether the page terminated it:
+    // Chromium does not always report the close of a terminated worker whose own shortlist
+    // workers are shutting down at the same moment.
+    await page.addInitScript(() => {
+      const Native = window.Worker;
+      const started = (window.__registrationWorkers = []);
+      window.Worker = class extends Native {
+        constructor(url, options) {
+          super(url, options);
+          if (!/registration-worker/.test(String(url))) return;
+          const entry = { terminated: false };
+          started.push(entry);
+          const terminate = this.terminate.bind(this);
+          this.terminate = () => {
+            entry.terminated = true;
+            terminate();
+          };
+        }
+      };
+    });
+    const registrations = () => page.evaluate(() => window.__registrationWorkers.map((entry) => entry.terminated));
+    await open(page);
+    await loadInputs(page);
+    await mount(page, { rotation: "0" });
+    // Hold the WebAssembly module so the run is still starting when it is cancelled.
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    await page.route(/histo_mri_mapper-[\w-]+\.wasm$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    // Only the engine's own workers are counted: the slide preview's workers may still be
+    // finishing when the run starts.
+    const engineWorkers = () => page.workers().filter((worker) => /(registration|shortlist)-worker/.test(worker.url())).length;
+    const shortlistWorkers = () => page.workers().filter((worker) => /shortlist-worker/.test(worker.url())).length;
+    const before = engineWorkers();
+    expect(before).toBe(0);
+    await page.locator("#browserRunButton").click();
+    await expect(page.locator("#cancelButton")).toBeVisible();
+    await expect(page.locator("#browserRunButton")).toBeDisabled();
+    await expect(page.locator("#orientation")).toBeDisabled();
+    await expect.poll(engineWorkers).toBeGreaterThan(before);
+    await page.locator("#cancelButton").click();
+    await expect(page.locator("#statusText")).toHaveText("Registration cancelled");
+    await expect(page.locator("#cancelButton")).toBeHidden();
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#orientation")).toBeEnabled();
+    expect(await registrations()).toEqual([true]);
+    await expect.poll(shortlistWorkers).toBe(0);
+    release();
+    await page.unroute(/histo_mri_mapper-[\w-]+\.wasm$/);
+    // A re-run: the engine and its shortlist workers start, Step 1A runs, Step 1B stops on the
+    // synthetic section with the engine's own message, and the form is usable again.
+    await page.locator("#browserRunButton").click();
+    await expect(page.locator("#statusText")).toHaveText("Registration failed: No histology patches survived mask filtering.", { timeout: 60000 });
+    await expect(page.locator("#technicalLog")).toContainText("Step 1A done in");
+    await expect(page.locator("#browserRunButton")).toBeEnabled();
+    await expect(page.locator("#runButton")).toBeEnabled();
+    expect(await registrations()).toEqual([true, true]);
+    await expect.poll(shortlistWorkers, { timeout: 30000 }).toBe(0);
+    await expect(page.locator('#resultList .nd-volume-toggle[data-stage="grid"]')).toHaveCount(0);
   });
 });

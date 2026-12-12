@@ -81,7 +81,7 @@ export async function readTiffPart(file, { part = 0, parts = 1, signal, onProgre
 // strip is one read per row. Serve those reads from blocks of READ_AHEAD bytes read in one go
 // instead, keeping the last two; strips and tiles are stored in order, so a band costs a few reads.
 const READ_AHEAD = 8 * 1024 * 1024;
-function readAhead(image) {
+export function readAhead(image) {
   const source = image.source;
   if (!source?.fetch || source.readAhead) return;
   const blocks = [];

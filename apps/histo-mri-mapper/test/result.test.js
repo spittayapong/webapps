@@ -16,6 +16,7 @@ import {
   mriGrey,
   rasterizeSheet,
   readTransformGrid,
+  renderSheet,
   rgbaNifti,
   sheetCentre,
   sheetSliceSpan,
@@ -313,8 +314,10 @@ test("stain colour follows xy_hist_map, A_common_to_hr and A_hr_to_tif, plus the
   assert.equal(cleaned.coverage, 1);
   const i = grid.valid.findIndex((v, n) => v && n > grid.width * 10);
   const [r, c] = [Math.floor(i / grid.width), i % grid.width];
-  const [px, py] = [Math.round((4 * c + 2.5) / 2 - 0.5), Math.round((4 * r + 2.5) / 2 - 0.5)];
-  assert.deepEqual([...cleaned.colours.subarray(3 * i, 3 * i + 3)], [px * 5, py * 4, 200]);
+  // Read bilinearly between preview pixel centres: the preview's ramps come back exactly.
+  const [px, py] = [(4 * c + 2.5) / 2 - 0.5, (4 * r + 2.5) / 2 - 0.5];
+  assert.ok(px % 1 !== 0 && py % 1 !== 0, "the sample falls between preview pixels");
+  assert.deepEqual([...cleaned.colours.subarray(3 * i, 3 * i + 3)], [Math.round(px * 5), Math.round(py * 4), 200]);
   // The same section cropped out of a larger raw slide at (10, 6).
   const raw = await gridFor(SMALL, "coronal", { crop: [10, 6], sourceShape: [fullHeight + 6, fullWidth + 10] });
   const rawPreview = { width: (fullWidth + 10) / 2, height: (fullHeight + 6) / 2, data: new Uint8ClampedArray(((fullWidth + 10) / 2) * ((fullHeight + 6) / 2) * 4) };
@@ -322,6 +325,26 @@ test("stain colour follows xy_hist_map, A_common_to_hr and A_hr_to_tif, plus the
   const fromRaw = stainColours(raw.grid, { width: fullWidth + 10, height: fullHeight + 6, preview: rawPreview });
   assert.equal(fromRaw.frame, "raw slide + crop origin");
   assert.deepEqual([...fromRaw.colours.subarray(3 * i, 3 * i + 3)], [Math.round((4 * c + 2 + 10 + 0.5) / 2 - 0.5), Math.round((4 * r + 2 + 6 + 0.5) / 2 - 0.5), 9]);
+  // A step edge in the preview: samples near it are mixed, not snapped to one side; a uniform
+  // preview comes back unchanged, and samples past the last pixel centre take the edge pixel.
+  const step = { width: 42, height: 50, data: new Uint8ClampedArray(42 * 50 * 4) };
+  for (let y = 0; y < 50; y++) for (let x = 0; x < 42; x++) step.data.set([x < 21 ? 0 : 200, 50, 50, 255], 4 * (y * 42 + x));
+  const stepped = stainColours(grid, { width: fullWidth, height: fullHeight, preview: step });
+  const mixed = new Set();
+  for (let n = 0; n < grid.valid.length; n++) {
+    if (!grid.valid[n]) continue;
+    const x = (4 * (n % grid.width) + 2.5) / 2 - 0.5;
+    const expected = x <= 20 ? 0 : x >= 21 ? 200 : Math.round(200 * (x - 20));
+    assert.equal(stepped.colours[3 * n], expected, `pixel ${n} at preview x ${x}`);
+    if (expected > 0 && expected < 200) mixed.add(expected);
+  }
+  assert.ok(mixed.size > 0, "the step edge is sampled between its pixels");
+  const flat = { width: 42, height: 50, data: new Uint8ClampedArray(42 * 50 * 4).fill(77) };
+  const flatColours = stainColours(grid, { width: fullWidth, height: fullHeight, preview: flat }).colours;
+  grid.valid.forEach((v, n) => v && assert.deepEqual([...flatColours.subarray(3 * n, 3 * n + 3)], [77, 77, 77]));
+  const edge = { width: 2, height: 2, data: Uint8ClampedArray.of(10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255, 40, 0, 0, 255) };
+  const clamped = stainColours(grid, { width: fullWidth, height: fullHeight, preview: edge }).colours;
+  for (let n = 0; n < grid.valid.length; n++) if (grid.valid[n]) assert.ok(clamped[3 * n] >= 10 && clamped[3 * n] <= 40);
   // A slide too small for the sheet is not the run's slide.
   assert.ok(stainColours(grid, { width: 20, height: 20, preview: { width: 10, height: 10, data: new Uint8ClampedArray(400) } }).coverage < 0.9);
   assert.equal(isColourImage(preview.data), true);
@@ -391,6 +414,100 @@ test("the 2D checkerboard is histo2mri.qc's: tiles alternate inside valid_surf o
   assert.equal(histologyTile(0, 4, 4), true);
   assert.equal(histologyTile(4, 4, 4), false);
   assert.equal(histologyTile(3.99, 7.5, 4), true, "fractional sheet positions take their tile's parity");
+});
+
+// renderSheet's output pixel (X, Y) at an integer scale s reads the sheet at ((X + 0.5) / s, (Y + 0.5) / s).
+function renderedPixel(grid, rgba, scale, n) {
+  return { Y: Math.floor(n / (grid.width * scale)), X: n % (grid.width * scale), rgb: [...rgba.subarray(4 * n, 4 * n + 3)] };
+}
+
+test("the displayed sheet: smooth tissue edge on the valid_surf boundary, no black bleeding, same tissue area", async () => {
+  const { grid } = await gridFor(SMALL);
+  const colours = new Uint8Array(grid.height * grid.width * 3);
+  for (let n = 0; n < grid.valid.length; n++) colours.set([250, 10, 120], 3 * n);
+  const mri = Uint8Array.from(mriGrey(grid), (value) => Math.max(1, value));
+  const scale = 8;
+  const W = grid.width * scale;
+  const H = grid.height * scale;
+  const out = renderSheet(grid, { colours, mri, mode: "histology" }, W, H);
+  assert.equal(out.length, W * H * 4);
+  const valid = (r, c) => r >= 0 && c >= 0 && r < grid.height && c < grid.width && grid.valid[r * grid.width + c] === 1;
+  let coverage = 0;
+  let partial = 0;
+  for (let n = 0; n < W * H; n++) {
+    const { Y, X, rgb } = renderedPixel(grid, out, scale, n);
+    assert.equal(out[4 * n + 3], 255, "opaque, as composeSheet");
+    // Histology over black: every pixel is the tissue colour times its coverage, never mixed with black inside.
+    const alpha = rgb[0] / 250;
+    assert.ok(Math.abs(rgb[1] - 10 * alpha) <= 1 && Math.abs(rgb[2] - 120 * alpha) <= 1, `pixel ${X},${Y} is the tissue colour scaled`);
+    coverage += alpha;
+    if (rgb[0] > 0 && rgb[0] < 250) partial++;
+    const [r, c] = [Math.floor(Y / scale), Math.floor(X / scale)];
+    const neighbours = [-1, 0, 1].flatMap((dr) => [-1, 0, 1].map((dc) => valid(r + dr, c + dc)));
+    if (neighbours.every(Boolean)) assert.deepEqual(rgb, [250, 10, 120], `inside the tissue at ${X},${Y}`);
+    if (!neighbours.some(Boolean)) assert.deepEqual(rgb, [0, 0, 0], `off the tissue at ${X},${Y}`);
+  }
+  assert.ok(partial > 0, "the edge is anti-aliased");
+  // The tissue area matches valid_surf's: corners cut and notches filled roughly cancel.
+  const area = coverage / (scale * scale);
+  assert.ok(Math.abs(area - grid.validCount) / grid.validCount < 0.03, `area ${area.toFixed(1)} vs ${grid.validCount} valid pixels`);
+  // On a straight run the edge sits on the pixel boundary: half covered there. Three rows, two
+  // valid columns: the middle row's profile across x.
+  const strip = { ...grid, width: 4, height: 3, valid: Uint8Array.of(1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0) };
+  const stripColours = { colours: new Uint8Array(36).fill(200), mri: new Uint8Array(12), mode: "histology" };
+  const coarse = renderSheet(strip, stripColours, 4, 3);
+  assert.deepEqual([0, 1, 2, 3].map((X) => coarse[4 * (4 + X)]), [200, 200, 0, 0]);
+  // 45 output pixels over 4 columns: the boundary at x = 2 falls on output pixel 22's centre.
+  const fine = renderSheet(strip, stripColours, 45, 30);
+  const profile = Array.from({ length: 45 }, (_, X) => fine[4 * (15 * 45 + X)]);
+  assert.deepEqual(profile.slice(20, 25), [200, 200, 100, 0, 0], "half covered on the boundary, one output pixel of ramp");
+  assert.equal(profile.filter((value) => value === 200).length, 22);
+});
+
+test("the displayed checkerboard keeps hard tile edges, and blend at weight 0 is the MRI view", async () => {
+  const { grid } = await gridFor(SMALL);
+  const colours = new Uint8Array(grid.height * grid.width * 3);
+  for (let n = 0; n < grid.valid.length; n++) colours.set([250, 10, 120], 3 * n);
+  const mri = Uint8Array.from(mriGrey(grid), (value) => Math.max(1, value));
+  const scale = 6;
+  const [W, H] = [grid.width * scale, grid.height * scale];
+  for (const tile of [3, 4, 7]) {
+    const board = renderSheet(grid, { colours, mri, mode: "checkerboard", tile }, W, H);
+    let histology = 0;
+    let grey = 0;
+    for (let n = 0; n < W * H; n++) {
+      const [Y, X] = [Math.floor(n / W), n % W];
+      const rgb = [...board.subarray(4 * n, 4 * n + 3)];
+      const [r, c] = [Math.floor(Y / scale), Math.floor(X / scale)];
+      const inside = [-1, 0, 1].every((dr) => [-1, 0, 1].every((dc) => grid.valid[(r + dr) * grid.width + c + dc] && r + dr >= 0 && r + dr < grid.height && c + dc >= 0 && c + dc < grid.width));
+      if (!inside) continue;
+      // The tile follows histologyTile at the continuous sheet position; no tile mixes both images.
+      if (histologyTile((Y + 0.5) / scale, (X + 0.5) / scale, tile)) {
+        assert.deepEqual(rgb, [250, 10, 120], `histology tile at ${X},${Y}`);
+        histology++;
+      } else {
+        assert.ok(rgb[0] === rgb[1] && rgb[1] === rgb[2], `MRI tile at ${X},${Y} is grey`);
+        grey++;
+      }
+    }
+    assert.ok(histology > 50 && grey > 50, `both images inside the tissue at tile ${tile}`);
+  }
+  const mriView = renderSheet(grid, { colours, mri, mode: "mri" }, W, H);
+  assert.deepEqual(renderSheet(grid, { colours, mri, mode: "blend", weight: 0 }, W, H), mriView);
+  assert.notDeepEqual(renderSheet(grid, { colours, mri, mode: "blend", weight: 0.5 }, W, H), mriView);
+  // At scale 1 each output pixel reads its own sheet pixel's centre: where that pixel and its
+  // right, lower and diagonal neighbours are tissue, it is composeSheet's own pixel.
+  const same = renderSheet(grid, { colours, mri, mode: "blend", weight: 0.3 }, grid.width, grid.height);
+  const exact = composeSheet(grid, { colours, mri, mode: "blend", weight: 0.3 });
+  let compared = 0;
+  for (let n = 0; n < grid.valid.length; n++) {
+    const c = n % grid.width;
+    const support = [n, n + 1, n + grid.width, n + grid.width + 1];
+    if (c + 1 >= grid.width || n + grid.width + 1 >= grid.valid.length || !support.every((i) => grid.valid[i])) continue;
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(same[4 * n + k] - exact[4 * n + k]) <= 1, `pixel ${n}`);
+    compared++;
+  }
+  assert.ok(compared > 20);
 });
 
 test("the 3D overlay is always solid: every valid sheet pixel is drawn, no checkerboard option remains", async () => {

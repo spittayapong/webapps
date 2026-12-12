@@ -22,7 +22,7 @@ export async function verifyOffline(page, { fixture, download }) {
   await page.locator('#pixelSize').fill('8');
   await expect(page.locator('#runButton')).toBeEnabled();
   await page.locator('#runButton').click();
-  await expect(page.locator('#statusText')).toContainText('Command and sidecar ready');
+  await expect(page.locator('#statusText')).toContainText('Command ready');
   const result = await download('#resultList .nd-volume-toggle[data-stage="command"] .nd-download-btn');
   const text = result.bytes.toString('utf8');
   for (const part of ['histo2mri register', '--histo section.tif', '--histo-mask section_mask.tif', `--mri ${basename(fixture)}`, '--orientation axial', '--histo-pixel-size 8', "--flip ''"]) {

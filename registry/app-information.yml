@@ -4002,16 +4002,17 @@ apps:
         url: https://github.com/niivue/niivue
 
   histo-mri-mapper:
-    builders: The section set-up for histo2mri was built by Sutatip Pittayapong (Carinthia University of Applied Sciences), an author of histo2mri and cleanslide.
+    builders: Histology to MRI Mapper was built by Sutatip Pittayapong (Carinthia University of Applied Sciences), an author of histo2mri and cleanslide.
     packages:
-      - { name: histo2mri 0.1.0, url: https://github.com/spittayapong/histo2mri, role: "curved-surface histology-to-MRI registration (PyTorch); its section-mounting geometry (histo2mri.io) is ported to the browser and tested against it, and the exported command runs it" }
-      - { name: cleanslide 0.2.0, url: https://github.com/spittayapong/cleanslide, role: "optional artifact removal and tissue masking of the raw slide, run by histo2mri --cleanslide" }
-      - { name: geotiff.js, url: https://github.com/geotiffjs/geotiff.js, role: "TIFF and OME-TIFF reading for the mounting preview (@neurodesk/webapp-components/file-io/tiff)" }
-      - { name: NiiVue, url: https://github.com/niivue/niivue, role: image viewer }
+      - { name: histo2mri 0.1.1, url: https://github.com/spittayapong/histo2mri, role: "curved-surface histology-to-MRI registration (PyTorch), the method Run in browser reproduces and the command line the exported command runs in the histo2mri Neurodesk container; its section-mounting geometry (histo2mri.io) and inverse mapping (histo2mri.inverse) are ported to the browser and tested against it" }
+      - { name: "@neurodesk/histo-mri-mapper (Rust → WebAssembly)", url: https://github.com/neurodesk/webapps/tree/main/exes/histo-mri-mapper, role: "histo2mri 0.1.1 ported to Rust and compiled to WebAssembly: preprocessing, matching, initial surface, curved-sheet refinement and the version 5 transform grid, run in Web Workers for Run in browser and checked against histo2mri for numerical parity" }
+      - { name: cleanslide 0.2.0, url: https://github.com/spittayapong/cleanslide, role: "artifact removal and tissue masking of the raw slide: run in the browser engine at a working resolution of at most 20 µm before Run in browser registers it, or by histo2mri --cleanslide in the container" }
+      - { name: geotiff.js, url: https://github.com/geotiffjs/geotiff.js, role: "TIFF and OME-TIFF reading for the slide preview and the full-resolution slide tiles (@neurodesk/webapp-components/file-io/tiff)" }
+      - { name: NiiVue, url: https://github.com/niivue/niivue, role: "3D MRI viewer with the registered histology overlay; its NVSlide tile model drives the full-resolution MRI-on-histology viewer" }
     citations:
       - group: Registration
         title: histo2mri
-        reference: "Pittayapong S, Bachratá B, Erber I, Endmayr V, Menard C, Bogner W, Höftberger R, Hametner S, Grabner G. Single-Section Histology-MRI Brain Registration: An Automated 2D-to-3D Approach Without Auxiliary Data [Computer software]. Version 0.1.0. 2026."
+        reference: "Pittayapong S, Bachratá B, Erber I, Endmayr V, Menard C, Bogner W, Höftberger R, Hametner S, Grabner G. Single-Section Histology-MRI Brain Registration: An Automated 2D-to-3D Approach Without Auxiliary Data [Computer software]. Version 0.1.1. 2026."
         url: https://github.com/spittayapong/histo2mri
         code: https://github.com/spittayapong/histo2mri
       - group: Section cleaning

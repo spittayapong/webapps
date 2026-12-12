@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "app": "histo-mri-mapper",
   "title": "Histology to MRI Mapper",
-  "description": "Set up one histology section for histo2mri curved-surface registration: check the section mounting against the MRI slice, confirm the pixel size, and export the histo2mri register command and the BIDS _BF.json sidecar. The registration itself runs outside the browser.",
+  "description": "Set up one histology section for histo2mri curved-surface registration: check the section mounting against the MRI slice, check the pixel size, and export the histo2mri register command. The registration itself runs outside the browser.",
   "defaultOperation": "export-command",
   "operations": {
     "export-command": {
-      "title": "Export command and sidecar",
-      "description": "Validate the inputs, pixel size and mounting and return the histo2mri register command and the BIDS sidecar. Nothing is registered in the browser.",
+      "title": "Export command",
+      "description": "Validate the inputs, pixel size and mounting and return the histo2mri register command. Nothing is registered in the browser.",
       "mode": "batch",
       "inputs": {
         "mri": {
@@ -124,12 +124,6 @@
         "command": {
           "type": "neuro:report",
           "mediaType": "text/x-shellscript",
-          "minimum": 1,
-          "maximum": 1
-        },
-        "sidecar": {
-          "type": "neuro:metadata",
-          "mediaType": "application/json",
           "minimum": 1,
           "maximum": 1
         }

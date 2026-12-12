@@ -13,8 +13,9 @@
     "lint": "node ../../scripts/lint.mjs --workspace"
   },
   "dependencies": {
+    "@neurodesk/histo-mri-mapper": "workspace:*",
     "@neurodesk/webapp-components": "workspace:*",
-    "@niivue/niivue": "1.0.0-rc.26"
+    "@niivue/niivue": "1.0.0-rc.186"
   },
   "devDependencies": {
     "@playwright/test": "^1.44.0",

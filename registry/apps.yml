@@ -2495,7 +2495,7 @@ apps:
     catalog: microscopy
     also_in: [neuro]
     title: Histology to MRI Mapper
-    description: Set up a histology section and MRI for histo2mri
+    description: Register a histology section to MRI in-browser and view it
     categories: [registration]
     keywords: [histology, microscopy, section, slide, MRI, registration, histo2mri, cleanslide, curved surface, section mounting, BIDS, NextBrain, ex vivo, post-mortem]
     anatomy: [brain]
